@@ -35,6 +35,46 @@ docker run --rm --network none -v "$PWD":/work -w /work $IMG sh -c '
   diff -r /work/.run.ref /work/.run.port && echo MATCH'
 ```
 
+## Playing it
+
+`port/crates/doomrs-frontend` builds `doomrs`, the program a person plays.
+The `play` check and `scripts/play.sh` run it the way a person would, on a
+virtual screen with a virtual sound card, pressing real keys, in the play
+image (`scripts/play/Dockerfile`: the Rust image plus Xvfb, PulseAudio,
+xdotool and the X11, Wayland, ALSA and SDL2 development libraries):
+
+```sh
+PLAY=ghcr.io/kolt-mcb/doom-port-play@sha256:60637b89316f7c86d32aefb75e352bd825a8786b4040ff9180198a95d56f0e2f
+docker run --rm --network none -v "$PWD":/work -w /work $PLAY sh scripts/checks/play.sh
+# play it yourself: new game, walk, turn, fire; then look at the screenshots
+docker run --rm --network none -v "$PWD":/work -w /work $PLAY sh scripts/play.sh \
+  wait:2 Escape Return Return Return wait:3 Up:1.5 Left:0.5 Control_L wait:1
+```
+
+`scripts/play.sh` saves a screenshot after every step and everything the
+speakers played in `.play/session/` (`NN-step.png`, `audio.wav`). The
+check compares what it sees with the C original given the same keys
+(`.play/check/` keeps its screenshots next to the reference frames).
+
+What `doomrs` must do for that:
+
+* `doomrs -iwad PATH [ARGS]` takes the original's command line, including
+  `-warp E M`, `-skill N`, `-nomusic`, `-nosfx` and `-nosound`.
+* One window shows the 320x200 screen scaled by a whole number in both
+  directions (no aspect correction, no smoothing), filling the window or
+  centred in it on black.
+* Keys as doomgeneric's SDL frontend maps them: arrows move and turn,
+  Ctrl fires, Space uses, Shift runs, Alt strafes, Escape and Return work
+  the menus, letters and digits type.
+* Sound effects and music go to the system's sound output (ALSA or
+  PulseAudio); music is the MUS lumps played through an OPL or MIDI synth
+  of the port's own.
+
+**Reviewers:** once `doomrs-frontend` exists, play every pull request you
+review: run `scripts/play.sh` on the PR's branch, look at the screenshots
+and listen to (or measure) the audio, and say in your review what you saw.
+Approve only if it still plays.
+
 ## Rules for the port
 
 * Safe Rust only: every crate root has `#![forbid(unsafe_code)]`; no

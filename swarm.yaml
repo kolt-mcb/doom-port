@@ -15,7 +15,7 @@ acceptance:
     - {id: sound, what: "Sound effects and music start, change and stop at the same moments, on the same channels, with the same volume and stereo separation as in the original.", checks: [diff_sim_combat, diff_game_attract, diff_game_play, diff_game_menus, diff_game_finish]}
     - {id: pieces, what: "The engine's building blocks give the original's answers on their own: fixed-point math and tables, WAD reading, patch drawing, textures and the 3D view.", checks: [diff_math, diff_wad, diff_patch, diff_texture, diff_view]}
     - {id: safe_rust, what: "The port is safe Rust: no unsafe code, no C code linked in, no other programs run, no build scripts, and it builds offline from the repository with its unit tests passing.", checks: [suite]}
-    - {id: playable, what: "There is a doomrs program a person can play: it opens a window, takes keyboard input and plays the sound effects and music out loud.", unverified: "needs a screen, a keyboard and speakers; every check runs headless"}
+    - {id: playable, what: "There is a doomrs program a person can play: it opens a window, takes keyboard input and plays the sound effects and music out loud, and what it shows is what the original shows for the same keys.", checks: [play]}
     - {id: other_wads, what: "The port also runs id Software's commercial IWADs and PWADs loaded with -file, as the original does.", unverified: "only Freedoom can be shipped in a public repo, so no check can load id's WADs"}
   out_of_scope: ["multiplayer and network games (netcode)"]
 
@@ -52,6 +52,16 @@ checks:
     timeout_s: 1800
     description: "Port builds offline, unit tests pass, safety lint passes, and every profile the port implements matches the reference on fixed cases (unimplemented profiles are skipped; a passing case may never fail or skip again)."
     command: "sh scripts/checks/suite.sh"
+  - id: play
+    kind: test-suite
+    required: false
+    output: tap
+    timeout_s: 1800
+    environment:
+      image: "ghcr.io/kolt-mcb/doom-port-play@sha256:60637b89316f7c86d32aefb75e352bd825a8786b4040ff9180198a95d56f0e2f"
+      description: "The project's Rust image plus a virtual screen (Xvfb), a virtual sound card (PulseAudio null sink, ALSA routed to it), xdotool, ImageMagick and the X11, Wayland, ALSA and SDL2 development libraries (scripts/play/Dockerfile)."
+    description: "Plays the real doomrs program like a person: opens it on a virtual screen, presses keys and records the sound. The window must show the title screen and the main menu exactly as the original draws them, start a new game and -warp 1 1 into E1M1 as the original does, walk on Up, and play the title music and the pistol sound out loud. Skipped until port/crates/doomrs-frontend exists; screenshots and audio stay in .play/check/."
+    command: "sh scripts/checks/play.sh"
   - {id: diff_math, kind: differential, required: false, cases: 20, timeout_s: 2400, determinism: {single_thread: true},
      description: "Fresh random 'math' scripts: the port's trace must equal the original's.",
      generator_command: "python3 ref/gen.py math $SWARM_SEED 20 $SWARM_OUT",
@@ -113,7 +123,7 @@ checks:
      reference_command: "sh ref/diff_ref.sh",
      command: "sh scripts/diff_port.sh"}
 
-protected_paths: [ref/**, scripts/**, spec/**, port/Cargo.toml, port/.cargo/**, LICENSE]
+protected_paths: [ref/**, scripts/**, spec/**, port/Cargo.toml, port/.cargo/**, .github/**, LICENSE]
 
 governance:
   mode: open
@@ -234,7 +244,8 @@ tasks:
       level: 3
       group: "frontend"
       blocked_by: [port-game-play]
-      statement: "Add a crate port/crates/doomrs-frontend with a doomrs binary that runs the engine in a window at the original 35 tics per second, maps the keyboard to Doom keys, and plays sound effects (DMX lumps) and music (MUS lumps) out loud. Its dependencies must be vendored in port/vendor. The suite check builds and tests every crate except doomrs-frontend, so it may need system libraries the check image lacks; say in the PR how to build and run it. Reviewers judge whether it plays."
+      statement: "Add a crate port/crates/doomrs-frontend with a doomrs binary that runs the engine in a window at the original 35 tics per second, maps the keyboard to Doom keys, and plays sound effects (DMX lumps) and music (MUS lumps) out loud. README.md, 'Playing it', says exactly what it must do (command line, window scaling, keys, sound output). Its dependencies must be vendored in port/vendor; it may link the system libraries of the play image (X11, Wayland, ALSA, PulseAudio, SDL2). The play check runs it on a virtual screen and compares what it shows and plays with the original; run sh scripts/play.sh yourself and look at the screenshots."
+      checks: [play]
     - id: at-parity
       title: "The whole game matches the original frame for frame"
       kind: goal
