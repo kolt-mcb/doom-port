@@ -14,6 +14,7 @@ use crate::world::{GameMode, GameVersion, World, MAXPLAYERS, PST_REBORN, SK_NIGH
 /// Something the sound and music device is told, in order (`M ...`
 /// lines of the trace).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_copy_implementations)]
 pub enum MusicEvent {
     Volume(i32),
     Register { len: usize, hash: u64 },
@@ -166,6 +167,24 @@ impl Game {
         let rd = RenderData::init(&mut wad)?;
         let mut world = World::new(gamemode, gameversion);
         world.nomonsters = opts.nomonsters;
+        // P_Init: P_InitSwitchList.
+        world.switchlist = crate::spec::init_switch_list(&rd, gamemode)?;
+        world.textureheight = rd.textureheight.clone();
+        // The harness's sound device: each sfx's play time.
+        for (i, sfx) in sounds::S_SFX.iter().enumerate().skip(1) {
+            let name = format!("ds{}", sfx.name);
+            let l = wad.check_num_for_name(name.as_bytes());
+            if l >= 0 {
+                let d = wad.cache_lump_num(l)?;
+                if d.len() >= 8 {
+                    let rate = u32::from(d[2]) | (u32::from(d[3]) << 8);
+                    let samples = u32::from_le_bytes([d[4], d[5], d[6], d[7]]);
+                    if rate != 0 {
+                        world.snd.sfx_len[i] = ((u64::from(samples) * 1000) / u64::from(rate)) as u32;
+                    }
+                }
+            }
+        }
         let mut g = Game {
             wad,
             rd,
@@ -178,7 +197,7 @@ impl Game {
             gametic: 0,
         };
         // S_Init (sfxVolume * 8, musicVolume * 8) with the default config.
-        g.music.push(MusicEvent::Volume(8 * 8));
+        g.push_music(MusicEvent::Volume(8 * 8));
         if !g.opts.autostart {
             return Ok(None);
         }
@@ -326,12 +345,18 @@ impl Game {
         w.iquetail = 0;
         // set up world state
         w.spawn_specials();
+        w.activeceilings = [None; crate::spec::MAXCEILINGS];
+        w.buttonlist = [crate::world::Button::default(); crate::world::MAXBUTTONS];
+        w.activeplats = [None; crate::spec::MAXPLATS];
+        w.skyflatnum = self.skyflatnum;
         Ok(())
     }
 
     /// `S_Start`: the level's music (no sound is playing at a level start
     /// from the command line).
     fn s_start(&mut self) -> Result<(), WadError> {
+        // kill all playing sounds at start of level
+        self.world.stop_all_channels();
         let w = &self.world;
         let mnum = if w.gamemode == GameMode::Commercial {
             sounds::MUS_RUNNIN + w.gamemap - 1
@@ -373,8 +398,9 @@ impl Game {
         let name = format!("d_{}", sounds::S_MUSIC_NAMES[musicnum as usize]);
         let lump = self.wad.get_num_for_name(name.as_bytes())?;
         let data = self.wad.cache_lump_num(lump)?;
-        self.music.push(MusicEvent::Register { len: data.len(), hash: Fnv64::hash(data) });
-        self.music.push(MusicEvent::Play { looping });
+        let ev = MusicEvent::Register { len: data.len(), hash: Fnv64::hash(data) };
+        self.push_music(ev);
+        self.push_music(MusicEvent::Play { looping });
         self.mus_playing = Some(musicnum);
         Ok(())
     }
@@ -382,8 +408,8 @@ impl Game {
     /// `S_StopMusic`.
     pub fn stop_music(&mut self) {
         if self.mus_playing.is_some() {
-            self.music.push(MusicEvent::Stop);
-            self.music.push(MusicEvent::Unregister);
+            self.push_music(MusicEvent::Stop);
+            self.push_music(MusicEvent::Unregister);
             self.mus_playing = None;
         }
     }
@@ -489,5 +515,21 @@ mod tests {
         assert_eq!(g.world.leveltime, 1);
         assert_eq!((g.world.rnd.prndindex, g.world.rnd.rndindex), (110, 1));
         assert!(g.world.unimplemented.is_none());
+    }
+}
+
+impl Game {
+    /// Records a music device call, and writes its line to the trace
+    /// stream in order with the sound lines.
+    pub fn push_music(&mut self, ev: MusicEvent) {
+        let line = match ev {
+            MusicEvent::Volume(v) => format!("M volume {v}\n"),
+            MusicEvent::Register { len, hash } => format!("M register {len} {hash:016x}\n"),
+            MusicEvent::Play { looping } => format!("M play {}\n", i32::from(looping)),
+            MusicEvent::Stop => "M stop\n".to_string(),
+            MusicEvent::Unregister => "M unregister\n".to_string(),
+        };
+        self.world.out.extend_from_slice(line.as_bytes());
+        self.music.push(ev);
     }
 }

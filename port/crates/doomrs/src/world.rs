@@ -259,6 +259,9 @@ pub enum ThinkerKind {
     Strobe(Strobe),
     Glow(Glow),
     FireFlicker(FireFlicker),
+    Ceiling(crate::spec::Ceiling),
+    Floor(crate::spec::FloorMove),
+    Plat(crate::spec::Plat),
 }
 
 #[derive(Clone, Debug)]
@@ -337,7 +340,8 @@ pub struct Button {
     pub where_: i32,
     pub btexture: i32,
     pub btimer: i32,
-    pub soundorg: (Fixed, Fixed),
+    /// `soundorg`: the front sector of the button's line.
+    pub soundorg: Option<usize>,
 }
 
 /// Where a sound comes from (`S_StartSound`'s origin).
@@ -395,6 +399,21 @@ pub struct World {
     pub unimplemented: Option<String>,
     /// `onground` of p_user.c.
     onground: bool,
+    /// Globals of p_map.c / p_maputl.c.
+    pub pm: crate::pmap::MapGlobals,
+    pub skyflatnum: i32,
+    pub textureheight: Vec<i32>,
+    pub switchlist: Vec<i32>,
+    pub activeceilings: [Option<usize>; crate::spec::MAXCEILINGS],
+    pub activeplats: [Option<usize>; crate::spec::MAXPLATS],
+    /// `G_ExitLevel` (false) / `G_SecretExitLevel` (true) was called.
+    pub exit_request: Option<bool>,
+    pub bulletslope: Fixed,
+    pub snd: crate::sound::SoundState,
+    /// The harness's virtual clock (ms), for the sound device.
+    pub vclock: u32,
+    /// Trace lines (sound and music) in the order they happen.
+    pub out: Vec<u8>,
 }
 
 impl World {
@@ -434,10 +453,21 @@ impl World {
             sounds: Vec::new(),
             unimplemented: None,
             onground: false,
+            pm: Default::default(),
+            skyflatnum: 0,
+            textureheight: Vec::new(),
+            switchlist: Vec::new(),
+            activeceilings: [None; crate::spec::MAXCEILINGS],
+            activeplats: [None; crate::spec::MAXPLATS],
+            exit_request: None,
+            bulletslope: 0,
+            snd: Default::default(),
+            vclock: 1000,
+            out: Vec::new(),
         }
     }
 
-    fn missing(&mut self, what: &str) {
+    pub(crate) fn missing(&mut self, what: &str) {
         if self.unimplemented.is_none() {
             self.unimplemented = Some(what.to_string());
         }
@@ -499,6 +529,17 @@ impl World {
                     ThinkerKind::Strobe(_) => self.t_strobe_flash(id),
                     ThinkerKind::Glow(_) => self.t_glow(id),
                     ThinkerKind::FireFlicker(_) => self.t_fire_flicker(id),
+                    ThinkerKind::Ceiling(c) => {
+                        if c.active {
+                            self.t_move_ceiling(id)
+                        }
+                    }
+                    ThinkerKind::Floor(_) => self.t_move_floor(id),
+                    ThinkerKind::Plat(p) => {
+                        if p.active {
+                            self.t_plat_raise(id)
+                        }
+                    }
                 }
             }
             id += 1;
@@ -521,10 +562,6 @@ impl World {
 
     // ------------------------------------------------------------ sound
 
-    /// `S_StartSound`: queued for the sound system.
-    pub fn start_sound(&mut self, origin: SoundOrigin, sfx: i32) {
-        self.sounds.push(SoundRequest { origin, sfx });
-    }
 
     // ------------------------------------------------------------ mobjs
 
@@ -675,8 +712,8 @@ impl World {
         }
         // unlink from sector and block lists
         self.unset_thing_position(id);
-        // stop any playing sound (S_StopSound): not needed by the
-        // simulation; the sound system sees the mobj freed.
+        // stop any playing sound
+        self.stop_sound(SoundOrigin::Mobj(id));
         // free block
         self.remove_thinker(id);
     }
@@ -711,7 +748,11 @@ impl World {
         match action {
             Action::None => {}
             Action::Look => self.a_look(id),
-            other => self.missing(&format!("mobj action {other:?}")),
+            other => {
+                if !self.thing_action(other, id) {
+                    self.missing(&format!("mobj action {other:?}"))
+                }
+            }
         }
     }
 
@@ -720,8 +761,10 @@ impl World {
         // momentum movement
         let m = self.mo(id);
         if m.momx != 0 || m.momy != 0 || m.flags & info::MF_SKULLFLY != 0 {
-            self.missing("P_XYMovement");
-            return;
+            self.xy_movement(id);
+            if self.thinkers[id].removed {
+                return; // mobj was removed
+            }
         }
         let m = self.mo(id);
         if m.z != m.floorz || m.momz != 0 {
@@ -804,7 +847,7 @@ impl World {
             }
             if m.flags & info::MF_MISSILE != 0 && m.flags & info::MF_NOCLIP == 0 {
                 *self.mo_mut(id) = m;
-                self.missing("P_ExplodeMissile");
+                self.explode_missile(id);
                 return;
             }
         } else if m.flags & info::MF_NOGRAVITY == 0 {
@@ -826,7 +869,7 @@ impl World {
             }
             if m.flags & info::MF_MISSILE != 0 && m.flags & info::MF_NOCLIP == 0 {
                 *self.mo_mut(id) = m;
-                self.missing("P_ExplodeMissile");
+                self.explode_missile(id);
                 return;
             }
         }
@@ -1100,7 +1143,7 @@ impl World {
             self.mo_mut(mo).flags &= !info::MF_JUSTATTACKED;
         }
         if self.players[pn].playerstate == PST_DEAD {
-            self.missing("P_DeathThink");
+            self.death_think(pn);
             return;
         }
         // Move around.
@@ -1123,12 +1166,12 @@ impl World {
         }
         let cmd = self.players[pn].cmd;
         if cmd.buttons & BT_SPECIAL == 0 && cmd.buttons & BT_CHANGE != 0 {
-            self.missing("P_PlayerThink: weapon change");
+            self.weapon_change(pn);
         }
         // check for use
         if cmd.buttons & BT_USE != 0 {
             if self.players[pn].usedown == 0 {
-                self.missing("P_UseLines");
+                self.use_lines(pn);
                 self.players[pn].usedown = 1;
             }
         } else {
@@ -1198,13 +1241,16 @@ impl World {
             5 | 7 => {
                 // HELLSLIME / NUKAGE DAMAGE
                 if !ironfeet && lt & 0x1f == 0 {
-                    self.missing("P_DamageMobj");
+                    let d = if self.level.sectors[sec].special == 5 { 10 } else { 5 };
+                    self.sector_damage(mo, d);
                 }
             }
             16 | 4 => {
                 // SUPER HELLSLIME DAMAGE / STROBE HURT
-                if (!ironfeet || self.rnd.p_random() < 5) && lt & 0x1f == 0 {
-                    self.missing("P_DamageMobj");
+                if !ironfeet || self.rnd.p_random() < 5 {
+                    if lt & 0x1f == 0 {
+                        self.sector_damage(mo, 20);
+                    }
                 }
             }
             9 => {
@@ -1216,10 +1262,10 @@ impl World {
                 // EXIT SUPER DAMAGE! (for E1M8 finale)
                 self.players[pn].cheats &= !CF_GODMODE;
                 if lt & 0x1f == 0 {
-                    self.missing("P_DamageMobj");
+                    self.sector_damage(mo, 20);
                 }
                 if self.players[pn].health <= 10 {
-                    self.missing("G_ExitLevel");
+                    self.exit_level(false);
                 }
             }
             s => self.missing(&format!("P_PlayerInSpecialSector: unknown special {s}")),
@@ -1229,7 +1275,7 @@ impl World {
     // ------------------------------------------------------------ psprites
 
     /// `P_SetPsprite`.
-    fn set_psprite(&mut self, pn: usize, position: usize, mut stnum: i32) {
+    pub(crate) fn set_psprite(&mut self, pn: usize, position: usize, mut stnum: i32) {
         loop {
             if stnum == 0 {
                 // object removed itself
@@ -1271,7 +1317,11 @@ impl World {
             Action::Light0 => self.players[pn].extralight = 0,
             Action::Light1 => self.players[pn].extralight = 1,
             Action::Light2 => self.players[pn].extralight = 2,
-            other => self.missing(&format!("weapon action {other:?}")),
+            other => {
+                if !self.weapon_action(other, pn, position) {
+                    self.missing(&format!("weapon action {other:?}"))
+                }
+            }
         }
     }
 
@@ -1321,7 +1371,7 @@ impl World {
         if p.cmd.buttons & BT_ATTACK != 0 {
             if p.attackdown == 0 || (p.readyweapon != WP_MISSILE && p.readyweapon != WP_BFG) {
                 self.players[pn].attackdown = 1;
-                self.missing("P_FireWeapon");
+                self.fire_weapon(pn);
                 return;
             }
         } else {
@@ -1493,7 +1543,18 @@ impl World {
             if self.buttonlist[i].btimer != 0 {
                 self.buttonlist[i].btimer -= 1;
                 if self.buttonlist[i].btimer == 0 {
-                    self.missing("P_UpdateSpecials: button timer");
+                    let b = self.buttonlist[i];
+                    if let Some(line) = b.line {
+                        let sd = self.level.lines[line].sidenum[0] as u16 as usize;
+                        match b.where_ {
+                            0 => self.level.sides[sd].toptexture = b.btexture as i16,
+                            1 => self.level.sides[sd].midtexture = b.btexture as i16,
+                            2 => self.level.sides[sd].bottomtexture = b.btexture as i16,
+                            _ => {}
+                        }
+                    }
+                    self.start_sound(SoundOrigin::Button(i), sounds::SFX_SWTCHN);
+                    self.buttonlist[i] = Button::default();
                 }
             }
         }
@@ -1571,7 +1632,7 @@ impl World {
     }
 
     /// `P_SpawnStrobeFlash`.
-    fn spawn_strobe_flash(&mut self, sec: usize, fast_or_slow: i32, in_sync: bool) {
+    pub(crate) fn spawn_strobe_flash(&mut self, sec: usize, fast_or_slow: i32, in_sync: bool) {
         let maxlight = i32::from(self.level.sectors[sec].lightlevel);
         let mut minlight = self.find_min_surrounding_light(sec, maxlight);
         if minlight == maxlight {
@@ -1677,47 +1738,6 @@ impl World {
         s.special = 0;
     }
 
-    /// `T_VerticalDoor` (waiting states; moving doors are not ported yet).
-    fn t_vertical_door(&mut self, id: usize) {
-        let ThinkerKind::Door(mut d) = self.thinkers[id].kind else { return };
-        let org = SoundOrigin::Sector(d.sector);
-        match d.direction {
-            0 => {
-                // WAITING
-                d.topcountdown -= 1;
-                if d.topcountdown == 0 {
-                    match d.type_ {
-                        VLD_BLAZERAISE => {
-                            d.direction = -1; // time to go back down
-                            self.start_sound(org, sounds::SFX_BDCLS);
-                        }
-                        VLD_NORMAL => {
-                            d.direction = -1; // time to go back down
-                            self.start_sound(org, sounds::SFX_DORCLS);
-                        }
-                        VLD_CLOSE30THENOPEN => {
-                            d.direction = 1;
-                            self.start_sound(org, sounds::SFX_DOROPN);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            2 => {
-                //  INITIAL WAIT
-                d.topcountdown -= 1;
-                if d.topcountdown == 0 && d.type_ == VLD_RAISEIN5MINS {
-                    d.direction = 1;
-                    d.type_ = VLD_NORMAL;
-                    self.start_sound(org, sounds::SFX_DOROPN);
-                }
-            }
-            -1 | 1 => self.missing("T_VerticalDoor: T_MovePlane"),
-            _ => {}
-        }
-        self.thinkers[id].kind = ThinkerKind::Door(d);
-    }
-
     // ------------------------------------------------------------ enemies
 
     /// `P_LookForPlayers`.
@@ -1807,5 +1827,20 @@ impl World {
             }
         }
         self.set_mobj_state(actor, info.seestate);
+    }
+}
+
+impl World {
+    pub(crate) fn move_psprites_pub(&mut self, pn: usize) {
+        self.move_psprites(pn);
+    }
+    pub(crate) fn calc_height_pub(&mut self, pn: usize) {
+        self.calc_height(pn);
+    }
+    pub(crate) fn set_onground(&mut self, v: bool) {
+        self.onground = v;
+    }
+    pub(crate) fn spawn_strobe_flash_pub(&mut self, sec: usize, fast_or_slow: i32, in_sync: bool) {
+        self.spawn_strobe_flash(sec, fast_or_slow, in_sync);
     }
 }

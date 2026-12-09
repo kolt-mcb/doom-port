@@ -5,25 +5,12 @@ use std::io::Write;
 
 use doomrs::bsp::{render_player_view, ViewSize};
 use doomrs::dump::{dump_level, dump_state, GS_LEVEL};
-use doomrs::game::{wipe_melt_frames, Game, MusicEvent};
+use doomrs::game::{wipe_melt_frames, Game};
 use doomrs::trace::Fnv64;
 use doomrs::wad::{Wad, WadError};
 
 use crate::script::Script;
 use crate::wadmode::Stop;
-
-/// The music device's lines (`mus_*` of dg_harness.c).
-pub fn music_lines(out: &mut Vec<u8>, events: &[MusicEvent]) {
-    for e in events {
-        let _ = match e {
-            MusicEvent::Volume(v) => writeln!(out, "M volume {v}"),
-            MusicEvent::Register { len, hash } => writeln!(out, "M register {len} {hash:016x}"),
-            MusicEvent::Play { looping } => writeln!(out, "M play {}", i32::from(*looping)),
-            MusicEvent::Stop => writeln!(out, "M stop"),
-            MusicEvent::Unregister => writeln!(out, "M unregister"),
-        };
-    }
-}
 
 /// `tb_hash`: the hash of a text block, written to the `--full` file.
 fn tb_hash(full: &mut Option<Vec<u8>>, label: &str, text: &str) -> u64 {
@@ -61,12 +48,10 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
     let cp = g.world.consoleplayer;
     render_player_view(&mut g.world, &vs, cp);
     let frames = wipe_melt_frames(&mut g.world.rnd, 320, 200);
-    music_lines(out, &g.music);
+    // The music and sound lines, in the order they happened.
+    out.append(&mut g.world.out);
     if let Some(what) = &g.world.unimplemented {
         return Err(Stop::Error(WadError(format!("not ported yet: {what}"))));
-    }
-    if !g.world.sounds.is_empty() {
-        return Err(Stop::Error(WadError("not ported yet: sound effects".into())));
     }
 
     for s in dump_level(&g.world) {

@@ -9,6 +9,7 @@ mod levelmode;
 mod mathmode;
 mod patchmode;
 mod script;
+mod simmode;
 mod texturemode;
 mod wadmode;
 
@@ -46,7 +47,7 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "math" && mode != "wad" && mode != "texture" && mode != "patch" && mode != "level" {
+    if mode != "math" && mode != "wad" && mode != "texture" && mode != "patch" && mode != "level" && mode != "sim" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
@@ -66,12 +67,15 @@ fn main() -> ExitCode {
 
     let mut fullbuf: Option<Vec<u8>> = full.as_ref().map(|_| Vec::new());
     let mut frames = 0;
+    let mut tick = 0;
     let res = if mode == "math" {
         mathmode::run(&sc, &mut out).map_err(wadmode::Stop::Die)
     } else if mode == "texture" {
         texturemode::run(&sc, &mut out)
     } else if mode == "patch" {
         patchmode::run(&sc, &mut out, &mut fullbuf)
+    } else if mode == "sim" {
+        simmode::run(&sc, &mut out, &mut fullbuf, &mut frames, &mut tick)
     } else if mode == "level" {
         levelmode::run(&sc, &mut out, &mut fullbuf).map(|f| frames = f)
     } else {
@@ -83,12 +87,16 @@ fn main() -> ExitCode {
             eprintln!("doomrs-harness: {msg}");
             ("error", 2)
         }
+        Err(wadmode::Stop::Unimplemented(msg)) => {
+            eprintln!("doomrs-harness: {msg}");
+            ("error", 3)
+        }
         Err(wadmode::Stop::Error(e)) => {
             eprintln!("{e}");
             ("error", 1)
         }
     };
-    out.extend_from_slice(format!("END {end} frames={frames} tick=0\n").as_bytes());
+    out.extend_from_slice(format!("END {end} frames={frames} tick={tick}\n").as_bytes());
     if std::fs::write(&outpath, &out).is_err() {
         return ExitCode::from(2);
     }

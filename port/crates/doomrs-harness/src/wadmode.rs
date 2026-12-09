@@ -12,6 +12,9 @@ use crate::script::{strtol0, Scan, Script};
 pub enum Stop {
     Die(&'static str),
     Error(WadError),
+    /// The run reached code the port does not have yet: the mode is not
+    /// implemented for this script (exit code 3).
+    Unimplemented(String),
 }
 
 impl From<WadError> for Stop {
