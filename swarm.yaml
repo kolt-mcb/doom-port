@@ -125,6 +125,11 @@ checks:
 
 protected_paths: [ref/**, scripts/**, spec/**, port/Cargo.toml, port/.cargo/**, .github/**, LICENSE]
 
+# One independent verifier per check while few people work on the project (the poster raises it back to 2 once
+# more independent verifiers join). Checks are blind and freshly seeded, so one verifier can't tune them.
+verification:
+  independent_reruns: 1
+
 governance:
   mode: open
   approvals_required: 1

@@ -5,7 +5,13 @@
 //! same script. See spec/HARNESS.md.
 #![forbid(unsafe_code)]
 
+pub mod angle;
+pub mod fixed;
+pub mod maputl;
+pub mod random;
 pub mod rdata;
+pub mod tables;
+mod tables_data;
 pub mod trace;
 pub mod video;
 pub mod wad;

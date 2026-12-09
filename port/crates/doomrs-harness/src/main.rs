@@ -5,6 +5,7 @@
 //! case as skipped, not failed.
 #![forbid(unsafe_code)]
 
+mod mathmode;
 mod patchmode;
 mod script;
 mod texturemode;
@@ -44,7 +45,7 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "wad" && mode != "texture" && mode != "patch" {
+    if mode != "math" && mode != "wad" && mode != "texture" && mode != "patch" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
@@ -63,7 +64,9 @@ fn main() -> ExitCode {
     }
 
     let mut fullbuf: Option<Vec<u8>> = full.as_ref().map(|_| Vec::new());
-    let res = if mode == "texture" {
+    let res = if mode == "math" {
+        mathmode::run(&sc, &mut out).map_err(wadmode::Stop::Die)
+    } else if mode == "texture" {
         texturemode::run(&sc, &mut out)
     } else if mode == "patch" {
         patchmode::run(&sc, &mut out, &mut fullbuf)
