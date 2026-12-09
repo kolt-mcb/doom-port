@@ -174,6 +174,57 @@ pub fn dump_state(w: &World, gamestate: i32) -> String {
             ThinkerKind::FireFlicker(f) => {
                 let _ = writeln!(s, "{} flicker {} {} {} {}", i, f.sector, f.count, f.maxlight, f.minlight);
             }
+            ThinkerKind::Ceiling(c) => {
+                let _ = writeln!(
+                    s,
+                    "{} ceiling {} {} {} {} {} {} {} {} {} {}",
+                    i,
+                    i32::from(c.thinking),
+                    c.type_,
+                    c.sector,
+                    c.bottomheight,
+                    c.topheight,
+                    c.speed,
+                    i32::from(c.crush),
+                    c.direction,
+                    c.tag,
+                    c.olddirection
+                );
+            }
+            ThinkerKind::Floor(f) => {
+                let _ = writeln!(
+                    s,
+                    "{} floor {} {} {} {} {} {} {} {}",
+                    i,
+                    f.type_,
+                    i32::from(f.crush),
+                    f.sector,
+                    f.direction,
+                    f.newspecial,
+                    f.texture,
+                    f.floordestheight,
+                    f.speed
+                );
+            }
+            ThinkerKind::Plat(q) => {
+                let _ = writeln!(
+                    s,
+                    "{} plat {} {} {} {} {} {} {} {} {} {} {} {}",
+                    i,
+                    i32::from(q.thinking),
+                    q.sector,
+                    q.speed,
+                    q.low,
+                    q.high,
+                    q.wait,
+                    q.count,
+                    q.status,
+                    q.oldstatus,
+                    i32::from(q.crush),
+                    q.tag,
+                    q.type_
+                );
+            }
         }
         i += 1;
     }

@@ -8,7 +8,6 @@ use doomrs::trace::Fnv64;
 use doomrs::view::{animate, init_pic_anims, Renderer};
 use doomrs::wad::{Wad, WadError};
 
-use crate::levelmode::music_lines;
 use crate::script::Script;
 use crate::wadmode::Stop;
 
@@ -70,12 +69,13 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>, frames: &
     let cp = g.world.consoleplayer;
     r.render_player_view(&mut g.world, &mut g.rd, &mut g.wad, cp)?;
     *frames = wipe_melt_frames(&mut g.world.rnd, 320, 200);
-    music_lines(out, &g.music);
+    // The music and sound lines of the start, in order.
+    for l in g.world.snd.out.drain(..) {
+        out.extend_from_slice(l.as_bytes());
+        out.push(b'\n');
+    }
     if let Some(what) = &g.world.unimplemented {
         return Err(Stop::Error(WadError(format!("not ported yet: {what}"))));
-    }
-    if !g.world.sounds.is_empty() {
-        return Err(Stop::Error(WadError("not ported yet: sound effects".into())));
     }
 
     let mo = g.world.players[cp].mo.ok_or(Stop::Die("no player"))?;

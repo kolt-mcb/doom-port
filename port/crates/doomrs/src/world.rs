@@ -9,14 +9,14 @@
 //! `freed` and skipped, so the ids of the others never move and the list
 //! order is the original's.
 
-use crate::angle::point_to_angle2;
-use crate::fixed::{fixed_mul, Fixed, FRACBITS, FRACUNIT};
-use crate::info::{self, Action, MobjInfo, State};
+
+use crate::fixed::{Fixed, FRACBITS, FRACUNIT};
+use crate::info::{self, MobjInfo, State};
 use crate::level::{Level, MapThing, MAPBLOCKSHIFT};
-use crate::maputl::aprox_distance;
+
 use crate::random::Random;
-use crate::sounds;
-use crate::tables::{finecosine, finesine, ANG270, ANG45, ANG90, ANGLETOFINESHIFT, FINEANGLES, FINEMASK};
+
+use crate::tables::ANG45;
 
 pub const MAXPLAYERS: usize = 4;
 pub const TICRATE: i32 = 35;
@@ -72,19 +72,19 @@ pub const BT_WEAPONSHIFT: u8 = 3;
 
 pub const MTF_AMBUSH: i16 = 8;
 
-const MAXBOB: Fixed = 0x100000;
-const WEAPONBOTTOM: Fixed = 128 * FRACUNIT;
-const WEAPONTOP: Fixed = 32 * FRACUNIT;
-const RAISESPEED: Fixed = FRACUNIT * 6;
-const LOWERSPEED: Fixed = FRACUNIT * 6;
-const INVERSECOLORMAP: i32 = 32;
+pub const MAXBOB: Fixed = 0x100000;
+pub const WEAPONBOTTOM: Fixed = 128 * FRACUNIT;
+pub const WEAPONTOP: Fixed = 32 * FRACUNIT;
+pub const RAISESPEED: Fixed = FRACUNIT * 6;
+pub const LOWERSPEED: Fixed = FRACUNIT * 6;
+pub const INVERSECOLORMAP: i32 = 32;
 
-const GLOWSPEED: i16 = 8;
-const STROBEBRIGHT: i32 = 5;
-const FASTDARK: i32 = 15;
-const SLOWDARK: i32 = 35;
-const VDOORSPEED: Fixed = FRACUNIT * 2;
-const VDOORWAIT: i32 = 150;
+pub const GLOWSPEED: i16 = 8;
+pub const STROBEBRIGHT: i32 = 5;
+pub const FASTDARK: i32 = 15;
+pub const SLOWDARK: i32 = 35;
+pub const VDOORSPEED: Fixed = FRACUNIT * 2;
+pub const VDOORWAIT: i32 = 150;
 
 /// `maxammo` of p_inter.c.
 pub const MAXAMMO: [i32; NUMAMMO] = [200, 50, 300, 50];
@@ -142,6 +142,13 @@ pub enum GameVersion {
     Final2,
     Chex,
 }
+
+pub const GA_NOTHING: i32 = 0;
+pub const GA_LOADLEVEL: i32 = 1;
+pub const GA_NEWGAME: i32 = 2;
+pub const GA_COMPLETED: i32 = 6;
+pub const GA_VICTORY: i32 = 7;
+pub const GA_WORLDDONE: i32 = 8;
 
 pub const SK_BABY: i32 = 0;
 pub const SK_NIGHTMARE: i32 = 4;
@@ -259,6 +266,56 @@ pub enum ThinkerKind {
     Strobe(Strobe),
     Glow(Glow),
     FireFlicker(FireFlicker),
+    Ceiling(Ceiling),
+    Floor(FloorMove),
+    Plat(Plat),
+}
+
+/// `ceiling_t`. `thinking` is false while the original's thinker function
+/// is NULL (in stasis).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ceiling {
+    pub thinking: bool,
+    pub type_: i32,
+    pub sector: usize,
+    pub bottomheight: Fixed,
+    pub topheight: Fixed,
+    pub speed: Fixed,
+    pub crush: bool,
+    pub direction: i32,
+    pub tag: i32,
+    pub olddirection: i32,
+}
+
+/// `floormove_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FloorMove {
+    pub type_: i32,
+    pub crush: bool,
+    pub sector: usize,
+    pub direction: i32,
+    pub newspecial: i32,
+    pub texture: i16,
+    pub floordestheight: Fixed,
+    pub speed: Fixed,
+}
+
+/// `plat_t`. `thinking` is false while the original's thinker function is
+/// NULL (in stasis).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Plat {
+    pub thinking: bool,
+    pub sector: usize,
+    pub speed: Fixed,
+    pub low: Fixed,
+    pub high: Fixed,
+    pub wait: i32,
+    pub count: i32,
+    pub status: i32,
+    pub oldstatus: i32,
+    pub crush: bool,
+    pub tag: i32,
+    pub type_: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -349,13 +406,6 @@ pub enum SoundOrigin {
     Button(usize),
 }
 
-/// A sound the simulation started, for the sound system to play.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SoundRequest {
-    pub origin: SoundOrigin,
-    pub sfx: i32,
-}
-
 /// The play state: level, thinkers, players and the globals of doomstat.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -389,12 +439,26 @@ pub struct World {
     pub itemrespawntime: [i32; ITEMQUESIZE],
     pub iquehead: usize,
     pub iquetail: usize,
-    /// Sounds started this tic, in order (drained by the caller).
-    pub sounds: Vec<SoundRequest>,
     /// Set when the simulation reached code the port does not have yet.
     pub unimplemented: Option<String>,
     /// `onground` of p_user.c.
-    onground: bool,
+    pub(crate) onground: bool,
+    /// p_map.c / p_maputl.c globals (map.rs).
+    pub mv: crate::map::MapVars,
+    /// p_spec.c family globals: active ceilings and plats, switches (spec.rs).
+    pub sv: crate::spec::SpecVars,
+    /// The sound system (sound.rs).
+    pub snd: crate::sound::SoundSystem,
+    /// `skyflatnum`.
+    pub skyflatnum: i32,
+    /// `textureheight[]` of r_data.c (fixed point), by texture number.
+    pub textureheight: Vec<Fixed>,
+    /// `gameaction` requests the simulation makes (exit level, ...).
+    pub gameaction: i32,
+    /// `secretexit` of g_game.c.
+    pub secretexit: bool,
+    /// The IWAD has a MAP31 lump (for `G_SecretExitLevel`).
+    pub has_map31: bool,
 }
 
 impl World {
@@ -431,16 +495,36 @@ impl World {
             itemrespawntime: [0; ITEMQUESIZE],
             iquehead: 0,
             iquetail: 0,
-            sounds: Vec::new(),
             unimplemented: None,
             onground: false,
+            mv: Default::default(),
+            sv: Default::default(),
+            snd: Default::default(),
+            skyflatnum: 0,
+            textureheight: Vec::new(),
+            gameaction: 0,
+            secretexit: false,
+            has_map31: false,
         }
     }
 
-    fn missing(&mut self, what: &str) {
+    pub(crate) fn missing(&mut self, what: &str) {
         if self.unimplemented.is_none() {
             self.unimplemented = Some(what.to_string());
         }
+    }
+
+    /// `G_ExitLevel`.
+    pub fn exit_level(&mut self) {
+        self.secretexit = false;
+        self.gameaction = GA_COMPLETED;
+    }
+
+    /// `G_SecretExitLevel`.
+    pub fn secret_exit_level(&mut self) {
+        // IF NO WOLF3D LEVELS, NO SECRET EXIT!
+        self.secretexit = !(self.gamemode == GameMode::Commercial && !self.has_map31);
+        self.gameaction = GA_COMPLETED;
     }
 
     // ------------------------------------------------------------ thinkers
@@ -475,7 +559,7 @@ impl World {
         }
     }
 
-    fn is_mobj(&self, id: usize) -> bool {
+    pub(crate) fn is_mobj(&self, id: usize) -> bool {
         matches!(self.thinkers[id].kind, ThinkerKind::Mobj(_))
     }
 
@@ -499,6 +583,17 @@ impl World {
                     ThinkerKind::Strobe(_) => self.t_strobe_flash(id),
                     ThinkerKind::Glow(_) => self.t_glow(id),
                     ThinkerKind::FireFlicker(_) => self.t_fire_flicker(id),
+                    ThinkerKind::Ceiling(c) => {
+                        if c.thinking {
+                            self.t_move_ceiling(id)
+                        }
+                    }
+                    ThinkerKind::Floor(_) => self.t_move_floor(id),
+                    ThinkerKind::Plat(p) => {
+                        if p.thinking {
+                            self.t_plat_raise(id)
+                        }
+                    }
                 }
             }
             id += 1;
@@ -521,10 +616,6 @@ impl World {
 
     // ------------------------------------------------------------ sound
 
-    /// `S_StartSound`: queued for the sound system.
-    pub fn start_sound(&mut self, origin: SoundOrigin, sfx: i32) {
-        self.sounds.push(SoundRequest { origin, sfx });
-    }
 
     // ------------------------------------------------------------ mobjs
 
@@ -656,7 +747,7 @@ impl World {
         id
     }
 
-    /// `P_RemoveMobj` (single player: nothing is queued for respawning).
+    /// `P_RemoveMobj`.
     pub fn remove_mobj(&mut self, id: usize) {
         let m = self.mo(id);
         if m.flags & info::MF_SPECIAL != 0
@@ -675,8 +766,8 @@ impl World {
         }
         // unlink from sector and block lists
         self.unset_thing_position(id);
-        // stop any playing sound (S_StopSound): not needed by the
-        // simulation; the sound system sees the mobj freed.
+        // stop any playing sound
+        self.stop_sound(SoundOrigin::Mobj(id));
         // free block
         self.remove_thinker(id);
     }
@@ -707,131 +798,6 @@ impl World {
         true
     }
 
-    fn mobj_action(&mut self, action: Action, id: usize) {
-        match action {
-            Action::None => {}
-            Action::Look => self.a_look(id),
-            other => self.missing(&format!("mobj action {other:?}")),
-        }
-    }
-
-    /// `P_MobjThinker`.
-    fn mobj_thinker(&mut self, id: usize) {
-        // momentum movement
-        let m = self.mo(id);
-        if m.momx != 0 || m.momy != 0 || m.flags & info::MF_SKULLFLY != 0 {
-            self.missing("P_XYMovement");
-            return;
-        }
-        let m = self.mo(id);
-        if m.z != m.floorz || m.momz != 0 {
-            self.z_movement(id);
-            if self.thinkers[id].removed {
-                return; // mobj was removed
-            }
-        }
-        // cycle through states,
-        // calling action functions at transitions
-        let m = self.mo(id);
-        if m.tics != -1 {
-            let tics = m.tics - 1;
-            self.mo_mut(id).tics = tics;
-            // you can cycle through multiple states in a tic
-            if tics == 0 {
-                let next = self.states[self.mo(id).state as usize].nextstate;
-                self.set_mobj_state(id, next);
-            }
-        } else {
-            // check for nightmare respawn
-            if m.flags & info::MF_COUNTKILL == 0 {
-                return;
-            }
-            if !self.respawnmonsters {
-                return;
-            }
-            let mc = m.movecount + 1;
-            self.mo_mut(id).movecount = mc;
-            if mc < 12 * TICRATE {
-                return;
-            }
-            if self.leveltime & 31 != 0 {
-                return;
-            }
-            if self.rnd.p_random() > 4 {
-                return;
-            }
-            self.missing("P_NightmareRespawn");
-        }
-    }
-
-    /// `P_ZMovement`.
-    fn z_movement(&mut self, id: usize) {
-        let mut m = self.mo(id).clone();
-        // check for smooth step up
-        if let Some(p) = m.player {
-            if m.z < m.floorz {
-                let pl = &mut self.players[p];
-                pl.viewheight -= m.floorz.wrapping_sub(m.z);
-                pl.deltaviewheight = (VIEWHEIGHT - pl.viewheight) >> 3;
-            }
-        }
-        // adjust height
-        m.z = m.z.wrapping_add(m.momz);
-        if m.flags & info::MF_FLOAT != 0 && m.target.is_some() {
-            self.missing("P_ZMovement: float towards target");
-        }
-        // clip movement
-        if m.z <= m.floorz {
-            // hit the floor
-            let correct_lost_soul_bounce = self.gameversion >= GameVersion::Ultimate;
-            if correct_lost_soul_bounce && m.flags & info::MF_SKULLFLY != 0 {
-                // the skull slammed into something
-                m.momz = -m.momz;
-            }
-            if m.momz < 0 {
-                if let Some(p) = m.player {
-                    if m.momz < -GRAVITY * 8 {
-                        // Squat down.
-                        self.players[p].deltaviewheight = m.momz >> 3;
-                        self.start_sound(SoundOrigin::Mobj(id), sounds::SFX_OOF);
-                    }
-                }
-                m.momz = 0;
-            }
-            m.z = m.floorz;
-            if !correct_lost_soul_bounce && m.flags & info::MF_SKULLFLY != 0 {
-                m.momz = -m.momz;
-            }
-            if m.flags & info::MF_MISSILE != 0 && m.flags & info::MF_NOCLIP == 0 {
-                *self.mo_mut(id) = m;
-                self.missing("P_ExplodeMissile");
-                return;
-            }
-        } else if m.flags & info::MF_NOGRAVITY == 0 {
-            if m.momz == 0 {
-                m.momz = -GRAVITY * 2;
-            } else {
-                m.momz -= GRAVITY;
-            }
-        }
-        if m.z.wrapping_add(m.height) > m.ceilingz {
-            // hit the ceiling
-            if m.momz > 0 {
-                m.momz = 0;
-            }
-            m.z = m.ceilingz.wrapping_sub(m.height);
-            if m.flags & info::MF_SKULLFLY != 0 {
-                // the skull slammed into something
-                m.momz = -m.momz;
-            }
-            if m.flags & info::MF_MISSILE != 0 && m.flags & info::MF_NOCLIP == 0 {
-                *self.mo_mut(id) = m;
-                self.missing("P_ExplodeMissile");
-                return;
-            }
-        }
-        *self.mo_mut(id) = m;
-    }
 
     /// `P_SpawnPlayer`.
     pub fn spawn_player(&mut self, mthing: &MapThing) {
@@ -993,819 +959,4 @@ impl World {
         self.level.things = things;
     }
 
-    // ------------------------------------------------------------ player
-
-    /// `P_Thrust`.
-    fn thrust(&mut self, pn: usize, angle: u32, mv: Fixed) {
-        let a = (angle >> ANGLETOFINESHIFT) as usize;
-        let mo = self.players[pn].mo.expect("player has a mobj");
-        let m = self.mo_mut(mo);
-        m.momx = m.momx.wrapping_add(fixed_mul(mv, finecosine(a)));
-        m.momy = m.momy.wrapping_add(fixed_mul(mv, finesine(a)));
-    }
-
-    /// `P_CalcHeight`.
-    fn calc_height(&mut self, pn: usize) {
-        let mo = self.players[pn].mo.expect("player has a mobj");
-        let m = self.mo(mo).clone();
-        let leveltime = self.leveltime;
-        let onground = self.onground;
-        let p = &mut self.players[pn];
-        p.bob = fixed_mul(m.momx, m.momx).wrapping_add(fixed_mul(m.momy, m.momy));
-        p.bob >>= 2;
-        if p.bob > MAXBOB {
-            p.bob = MAXBOB;
-        }
-        if p.cheats & CF_NOMOMENTUM != 0 || !onground {
-            p.viewz = m.z.wrapping_add(VIEWHEIGHT);
-            if p.viewz > m.ceilingz.wrapping_sub(4 * FRACUNIT) {
-                p.viewz = m.ceilingz.wrapping_sub(4 * FRACUNIT);
-            }
-            p.viewz = m.z.wrapping_add(p.viewheight);
-            return;
-        }
-        let angle = ((FINEANGLES as i32 / 20).wrapping_mul(leveltime) as usize) & FINEMASK;
-        let bob = fixed_mul(p.bob / 2, finesine(angle));
-        // move viewheight
-        if p.playerstate == PST_LIVE {
-            p.viewheight += p.deltaviewheight;
-            if p.viewheight > VIEWHEIGHT {
-                p.viewheight = VIEWHEIGHT;
-                p.deltaviewheight = 0;
-            }
-            if p.viewheight < VIEWHEIGHT / 2 {
-                p.viewheight = VIEWHEIGHT / 2;
-                if p.deltaviewheight <= 0 {
-                    p.deltaviewheight = 1;
-                }
-            }
-            if p.deltaviewheight != 0 {
-                p.deltaviewheight += FRACUNIT / 4;
-                if p.deltaviewheight == 0 {
-                    p.deltaviewheight = 1;
-                }
-            }
-        }
-        p.viewz = m.z.wrapping_add(p.viewheight).wrapping_add(bob);
-        if p.viewz > m.ceilingz.wrapping_sub(4 * FRACUNIT) {
-            p.viewz = m.ceilingz.wrapping_sub(4 * FRACUNIT);
-        }
-    }
-
-    /// `P_MovePlayer`.
-    fn move_player(&mut self, pn: usize) {
-        let cmd = self.players[pn].cmd;
-        let mo = self.players[pn].mo.expect("player has a mobj");
-        {
-            let m = self.mo_mut(mo);
-            m.angle = m.angle.wrapping_add((i32::from(cmd.angleturn) << 16) as u32);
-        }
-        // Do not let the player control movement
-        //  if not onground.
-        let (z, floorz, angle) = {
-            let m = self.mo(mo);
-            (m.z, m.floorz, m.angle)
-        };
-        self.onground = z <= floorz;
-        if cmd.forwardmove != 0 && self.onground {
-            self.thrust(pn, angle, i32::from(cmd.forwardmove) * 2048);
-        }
-        if cmd.sidemove != 0 && self.onground {
-            self.thrust(pn, angle.wrapping_sub(ANG90), i32::from(cmd.sidemove) * 2048);
-        }
-        if (cmd.forwardmove != 0 || cmd.sidemove != 0) && self.mo(mo).state == info::S_PLAY {
-            self.set_mobj_state(mo, info::S_PLAY_RUN1);
-        }
-    }
-
-    /// `P_PlayerThink`.
-    pub fn player_think(&mut self, pn: usize) {
-        let mo = self.players[pn].mo.expect("player has a mobj");
-        // fixme: do this in the cheat code
-        let cheats = self.players[pn].cheats;
-        {
-            let m = self.mo_mut(mo);
-            if cheats & CF_NOCLIP != 0 {
-                m.flags |= info::MF_NOCLIP;
-            } else {
-                m.flags &= !info::MF_NOCLIP;
-            }
-        }
-        // chain saw run forward
-        if self.mo(mo).flags & info::MF_JUSTATTACKED != 0 {
-            let p = &mut self.players[pn];
-            p.cmd.angleturn = 0;
-            p.cmd.forwardmove = (0xc800 / 512) as i8;
-            p.cmd.sidemove = 0;
-            self.mo_mut(mo).flags &= !info::MF_JUSTATTACKED;
-        }
-        if self.players[pn].playerstate == PST_DEAD {
-            self.missing("P_DeathThink");
-            return;
-        }
-        // Move around.
-        // Reactiontime is used to prevent movement
-        //  for a bit after a teleport.
-        if self.mo(mo).reactiontime != 0 {
-            self.mo_mut(mo).reactiontime -= 1;
-        } else {
-            self.move_player(pn);
-        }
-        self.calc_height(pn);
-        let sec = self.level.subsectors[self.mo(mo).subsector].sector;
-        if self.level.sectors[sec].special != 0 {
-            self.player_in_special_sector(pn);
-        }
-        // Check for weapon change.
-        let cmd = self.players[pn].cmd;
-        if cmd.buttons & BT_SPECIAL != 0 {
-            self.players[pn].cmd.buttons = 0;
-        }
-        let cmd = self.players[pn].cmd;
-        if cmd.buttons & BT_SPECIAL == 0 && cmd.buttons & BT_CHANGE != 0 {
-            self.missing("P_PlayerThink: weapon change");
-        }
-        // check for use
-        if cmd.buttons & BT_USE != 0 {
-            if self.players[pn].usedown == 0 {
-                self.missing("P_UseLines");
-                self.players[pn].usedown = 1;
-            }
-        } else {
-            self.players[pn].usedown = 0;
-        }
-        // cycle psprites
-        self.move_psprites(pn);
-        // Counters, time dependend power ups.
-        let p = &mut self.players[pn];
-        // Strength counts up to diminish fade.
-        if p.powers[PW_STRENGTH] != 0 {
-            p.powers[PW_STRENGTH] += 1;
-        }
-        if p.powers[PW_INVULNERABILITY] != 0 {
-            p.powers[PW_INVULNERABILITY] -= 1;
-        }
-        if p.powers[PW_INVISIBILITY] != 0 {
-            p.powers[PW_INVISIBILITY] -= 1;
-            if p.powers[PW_INVISIBILITY] == 0 {
-                self.mo_mut(mo).flags &= !info::MF_SHADOW;
-            }
-        }
-        let p = &mut self.players[pn];
-        if p.powers[PW_INFRARED] != 0 {
-            p.powers[PW_INFRARED] -= 1;
-        }
-        if p.powers[PW_IRONFEET] != 0 {
-            p.powers[PW_IRONFEET] -= 1;
-        }
-        if p.damagecount != 0 {
-            p.damagecount -= 1;
-        }
-        if p.bonuscount != 0 {
-            p.bonuscount -= 1;
-        }
-        // Handling colormaps.
-        if p.powers[PW_INVULNERABILITY] != 0 {
-            if p.powers[PW_INVULNERABILITY] > 4 * 32 || p.powers[PW_INVULNERABILITY] & 8 != 0 {
-                p.fixedcolormap = INVERSECOLORMAP;
-            } else {
-                p.fixedcolormap = 0;
-            }
-        } else if p.powers[PW_INFRARED] != 0 {
-            if p.powers[PW_INFRARED] > 4 * 32 || p.powers[PW_INFRARED] & 8 != 0 {
-                // almost full bright
-                p.fixedcolormap = 1;
-            } else {
-                p.fixedcolormap = 0;
-            }
-        } else {
-            p.fixedcolormap = 0;
-        }
-    }
-
-    /// `P_PlayerInSpecialSector`.
-    fn player_in_special_sector(&mut self, pn: usize) {
-        let mo = self.players[pn].mo.expect("player has a mobj");
-        let sec = self.level.subsectors[self.mo(mo).subsector].sector;
-        // Falling, not all the way down yet?
-        if self.mo(mo).z != self.level.sectors[sec].floorheight {
-            return;
-        }
-        let ironfeet = self.players[pn].powers[PW_IRONFEET] != 0;
-        let lt = self.leveltime;
-        // Has hitten ground.
-        match self.level.sectors[sec].special {
-            5 | 7 => {
-                // HELLSLIME / NUKAGE DAMAGE
-                if !ironfeet && lt & 0x1f == 0 {
-                    self.missing("P_DamageMobj");
-                }
-            }
-            16 | 4 => {
-                // SUPER HELLSLIME DAMAGE / STROBE HURT
-                if (!ironfeet || self.rnd.p_random() < 5) && lt & 0x1f == 0 {
-                    self.missing("P_DamageMobj");
-                }
-            }
-            9 => {
-                // SECRET SECTOR
-                self.players[pn].secretcount += 1;
-                self.level.sectors[sec].special = 0;
-            }
-            11 => {
-                // EXIT SUPER DAMAGE! (for E1M8 finale)
-                self.players[pn].cheats &= !CF_GODMODE;
-                if lt & 0x1f == 0 {
-                    self.missing("P_DamageMobj");
-                }
-                if self.players[pn].health <= 10 {
-                    self.missing("G_ExitLevel");
-                }
-            }
-            s => self.missing(&format!("P_PlayerInSpecialSector: unknown special {s}")),
-        }
-    }
-
-    // ------------------------------------------------------------ psprites
-
-    /// `P_SetPsprite`.
-    fn set_psprite(&mut self, pn: usize, position: usize, mut stnum: i32) {
-        loop {
-            if stnum == 0 {
-                // object removed itself
-                self.players[pn].psprites[position].state = None;
-                break;
-            }
-            let state = self.states[stnum as usize];
-            {
-                let psp = &mut self.players[pn].psprites[position];
-                psp.state = Some(stnum);
-                psp.tics = state.tics; // could be 0
-                if state.misc1 != 0 {
-                    // coordinate set
-                    psp.sx = state.misc1 << FRACBITS;
-                    psp.sy = state.misc2 << FRACBITS;
-                }
-            }
-            // Call action routine.
-            // Modified handling.
-            if state.action != Action::None {
-                self.psprite_action(state.action, pn, position);
-                if self.players[pn].psprites[position].state.is_none() {
-                    break;
-                }
-            }
-            let cur = self.players[pn].psprites[position].state.expect("psprite state set");
-            stnum = self.states[cur as usize].nextstate;
-            if self.players[pn].psprites[position].tics != 0 {
-                break;
-            }
-        }
-    }
-
-    fn psprite_action(&mut self, action: Action, pn: usize, position: usize) {
-        match action {
-            Action::Raise => self.a_raise(pn, position),
-            Action::Lower => self.a_lower(pn, position),
-            Action::WeaponReady => self.a_weapon_ready(pn, position),
-            Action::Light0 => self.players[pn].extralight = 0,
-            Action::Light1 => self.players[pn].extralight = 1,
-            Action::Light2 => self.players[pn].extralight = 2,
-            other => self.missing(&format!("weapon action {other:?}")),
-        }
-    }
-
-    /// `P_BringUpWeapon`.
-    fn bring_up_weapon(&mut self, pn: usize) {
-        let p = &mut self.players[pn];
-        if p.pendingweapon == WP_NOCHANGE {
-            p.pendingweapon = p.readyweapon;
-        }
-        let pending = p.pendingweapon;
-        if pending == WP_CHAINSAW {
-            let mo = self.players[pn].mo.expect("player has a mobj");
-            self.start_sound(SoundOrigin::Mobj(mo), sounds::SFX_SAWUP);
-        }
-        let newstate = WEAPONINFO[pending as usize].upstate;
-        let p = &mut self.players[pn];
-        p.pendingweapon = WP_NOCHANGE;
-        p.psprites[PS_WEAPON].sy = WEAPONBOTTOM;
-        self.set_psprite(pn, PS_WEAPON, newstate);
-    }
-
-    /// `A_WeaponReady`.
-    fn a_weapon_ready(&mut self, pn: usize, position: usize) {
-        let mo = self.players[pn].mo.expect("player has a mobj");
-        // get out of attack state
-        let st = self.mo(mo).state;
-        if st == info::S_PLAY_ATK1 || st == info::S_PLAY_ATK2 {
-            self.set_mobj_state(mo, info::S_PLAY);
-        }
-        if self.players[pn].readyweapon == WP_CHAINSAW
-            && self.players[pn].psprites[position].state == Some(info::S_SAW)
-        {
-            self.start_sound(SoundOrigin::Mobj(mo), sounds::SFX_SAWIDL);
-        }
-        // check for change
-        //  if player is dead, put the weapon away
-        let p = &self.players[pn];
-        if p.pendingweapon != WP_NOCHANGE || p.health == 0 {
-            // change weapon
-            //  (pending weapon should allready be validated)
-            let newstate = WEAPONINFO[p.readyweapon as usize].downstate;
-            self.set_psprite(pn, PS_WEAPON, newstate);
-            return;
-        }
-        // check for fire
-        //  the missile launcher and bfg do not auto fire
-        if p.cmd.buttons & BT_ATTACK != 0 {
-            if p.attackdown == 0 || (p.readyweapon != WP_MISSILE && p.readyweapon != WP_BFG) {
-                self.players[pn].attackdown = 1;
-                self.missing("P_FireWeapon");
-                return;
-            }
-        } else {
-            self.players[pn].attackdown = 0;
-        }
-        // bob the weapon based on movement speed
-        let leveltime = self.leveltime;
-        let p = &mut self.players[pn];
-        let mut angle = (128i32.wrapping_mul(leveltime) as usize) & FINEMASK;
-        p.psprites[position].sx = FRACUNIT + fixed_mul(p.bob, finecosine(angle));
-        angle &= FINEANGLES / 2 - 1;
-        p.psprites[position].sy = WEAPONTOP + fixed_mul(p.bob, finesine(angle));
-    }
-
-    /// `A_Lower`.
-    fn a_lower(&mut self, pn: usize, position: usize) {
-        let p = &mut self.players[pn];
-        p.psprites[position].sy += LOWERSPEED;
-        // Is already down.
-        if p.psprites[position].sy < WEAPONBOTTOM {
-            return;
-        }
-        // Player is dead.
-        if p.playerstate == PST_DEAD {
-            p.psprites[position].sy = WEAPONBOTTOM;
-            // don't bring weapon back up
-            return;
-        }
-        // The old weapon has been lowered off the screen,
-        // so change the weapon and start raising it
-        if p.health == 0 {
-            // Player is dead, so keep the weapon off screen.
-            self.set_psprite(pn, PS_WEAPON, info::S_NULL);
-            return;
-        }
-        p.readyweapon = p.pendingweapon;
-        self.bring_up_weapon(pn);
-    }
-
-    /// `A_Raise`.
-    fn a_raise(&mut self, pn: usize, position: usize) {
-        let p = &mut self.players[pn];
-        p.psprites[position].sy -= RAISESPEED;
-        if p.psprites[position].sy > WEAPONTOP {
-            return;
-        }
-        p.psprites[position].sy = WEAPONTOP;
-        // The weapon has been raised all the way,
-        //  so change to the ready state.
-        let newstate = WEAPONINFO[p.readyweapon as usize].readystate;
-        self.set_psprite(pn, PS_WEAPON, newstate);
-    }
-
-    /// `P_SetupPsprites`.
-    fn setup_psprites(&mut self, pn: usize) {
-        let p = &mut self.players[pn];
-        // remove all psprites
-        for psp in p.psprites.iter_mut() {
-            psp.state = None;
-        }
-        // spawn the gun
-        p.pendingweapon = p.readyweapon;
-        self.bring_up_weapon(pn);
-    }
-
-    /// `P_MovePsprites`.
-    fn move_psprites(&mut self, pn: usize) {
-        for i in 0..NUMPSPRITES {
-            // a null state means not active
-            if let Some(st) = self.players[pn].psprites[i].state {
-                // drop tic count and possibly change state
-                // a -1 tic count never changes
-                if self.players[pn].psprites[i].tics != -1 {
-                    self.players[pn].psprites[i].tics -= 1;
-                    if self.players[pn].psprites[i].tics == 0 {
-                        let next = self.states[st as usize].nextstate;
-                        self.set_psprite(pn, i, next);
-                    }
-                }
-            }
-        }
-        let p = &mut self.players[pn];
-        p.psprites[PS_FLASH].sx = p.psprites[PS_WEAPON].sx;
-        p.psprites[PS_FLASH].sy = p.psprites[PS_WEAPON].sy;
-    }
-
-    // ------------------------------------------------------------ specials
-
-    /// `P_FindMinSurroundingLight`.
-    fn find_min_surrounding_light(&self, sec: usize, max: i32) -> i32 {
-        let mut min = max;
-        for &line in &self.level.sectors[sec].lines {
-            let Some(check) = self.level.next_sector(line, sec) else { continue };
-            let l = i32::from(self.level.sectors[check].lightlevel);
-            if l < min {
-                min = l;
-            }
-        }
-        min
-    }
-
-    /// `P_FindLowestCeilingSurrounding`.
-    fn find_lowest_ceiling_surrounding(&self, sec: usize) -> Fixed {
-        let mut height = i32::MAX;
-        for &line in &self.level.sectors[sec].lines {
-            let Some(other) = self.level.next_sector(line, sec) else { continue };
-            if self.level.sectors[other].ceilingheight < height {
-                height = self.level.sectors[other].ceilingheight;
-            }
-        }
-        height
-    }
-
-    /// `P_SpawnSpecials`.
-    pub fn spawn_specials(&mut self) {
-        // levelTimer: no deathmatch time limit here.
-        //  Init special SECTORs.
-        for i in 0..self.level.sectors.len() {
-            let special = self.level.sectors[i].special;
-            match special {
-                1 => self.spawn_light_flash(i),
-                2 => self.spawn_strobe_flash(i, FASTDARK, false),
-                3 => self.spawn_strobe_flash(i, SLOWDARK, false),
-                4 => {
-                    // STROBE FAST/DEATH SLIME
-                    self.spawn_strobe_flash(i, FASTDARK, false);
-                    self.level.sectors[i].special = 4;
-                }
-                8 => self.spawn_glowing_light(i),
-                9 => self.totalsecret += 1,
-                10 => self.spawn_door_close_in_30(i),
-                12 => self.spawn_strobe_flash(i, SLOWDARK, true),
-                13 => self.spawn_strobe_flash(i, FASTDARK, true),
-                14 => self.spawn_door_raise_in_5_mins(i),
-                17 => self.spawn_fire_flicker(i),
-                _ => {}
-            }
-        }
-        //  Init line EFFECTs
-        self.linespeciallist.clear();
-        for i in 0..self.level.lines.len() {
-            if self.level.lines[i].special == 48 {
-                if self.linespeciallist.len() >= MAXLINEANIMS {
-                    self.missing("Too many scrolling wall linedefs! (Vanilla limit is 64)");
-                    break;
-                }
-                self.linespeciallist.push(i);
-            }
-        }
-        //  Init other misc stuff
-        self.buttonlist = [Button::default(); MAXBUTTONS];
-    }
-
-    /// `P_UpdateSpecials` (the texture and flat animations only change the
-    /// renderer's translation tables; see `RenderData`).
-    pub fn update_specials(&mut self) {
-        //  ANIMATE LINE SPECIALS
-        for k in 0..self.linespeciallist.len() {
-            let line = self.linespeciallist[k];
-            if self.level.lines[line].special == 48 {
-                // EFFECT FIRSTCOL SCROLL +
-                let s = self.level.lines[line].sidenum[0] as u16 as usize;
-                let side = &mut self.level.sides[s];
-                side.textureoffset = side.textureoffset.wrapping_add(FRACUNIT);
-            }
-        }
-        //  DO BUTTONS
-        for i in 0..MAXBUTTONS {
-            if self.buttonlist[i].btimer != 0 {
-                self.buttonlist[i].btimer -= 1;
-                if self.buttonlist[i].btimer == 0 {
-                    self.missing("P_UpdateSpecials: button timer");
-                }
-            }
-        }
-    }
-
-    /// `P_RespawnSpecials`: only respawns items in deathmatch 2.
-    fn respawn_specials(&mut self) {
-        if self.deathmatch != 2 {
-            return;
-        }
-        self.missing("P_RespawnSpecials");
-    }
-
-    /// `P_SpawnFireFlicker`.
-    fn spawn_fire_flicker(&mut self, sec: usize) {
-        // Note that we are resetting sector attributes.
-        // Nothing special about it during gameplay.
-        self.level.sectors[sec].special = 0;
-        let maxlight = i32::from(self.level.sectors[sec].lightlevel);
-        let minlight = self.find_min_surrounding_light(sec, maxlight) + 16;
-        self.add_thinker(ThinkerKind::FireFlicker(FireFlicker { sector: sec, count: 4, maxlight, minlight }));
-    }
-
-    /// `T_FireFlicker`.
-    fn t_fire_flicker(&mut self, id: usize) {
-        let ThinkerKind::FireFlicker(mut f) = self.thinkers[id].kind else { return };
-        f.count -= 1;
-        if f.count == 0 {
-            let amount = (self.rnd.p_random() & 3) * 16;
-            let s = &mut self.level.sectors[f.sector];
-            if i32::from(s.lightlevel) - amount < f.minlight {
-                s.lightlevel = f.minlight as i16;
-            } else {
-                s.lightlevel = (f.maxlight - amount) as i16;
-            }
-            f.count = 4;
-        }
-        self.thinkers[id].kind = ThinkerKind::FireFlicker(f);
-    }
-
-    /// `P_SpawnLightFlash`.
-    fn spawn_light_flash(&mut self, sec: usize) {
-        // nothing special about it during gameplay
-        self.level.sectors[sec].special = 0;
-        let maxlight = i32::from(self.level.sectors[sec].lightlevel);
-        let minlight = self.find_min_surrounding_light(sec, maxlight);
-        let id = self.add_thinker(ThinkerKind::LightFlash(LightFlash {
-            sector: sec,
-            count: 0,
-            maxlight,
-            minlight,
-            maxtime: 64,
-            mintime: 7,
-        }));
-        let count = (self.rnd.p_random() & 64) + 1;
-        if let ThinkerKind::LightFlash(f) = &mut self.thinkers[id].kind {
-            f.count = count;
-        }
-    }
-
-    /// `T_LightFlash`.
-    fn t_light_flash(&mut self, id: usize) {
-        let ThinkerKind::LightFlash(mut f) = self.thinkers[id].kind else { return };
-        f.count -= 1;
-        if f.count == 0 {
-            if i32::from(self.level.sectors[f.sector].lightlevel) == f.maxlight {
-                self.level.sectors[f.sector].lightlevel = f.minlight as i16;
-                f.count = (self.rnd.p_random() & f.mintime) + 1;
-            } else {
-                self.level.sectors[f.sector].lightlevel = f.maxlight as i16;
-                f.count = (self.rnd.p_random() & f.maxtime) + 1;
-            }
-        }
-        self.thinkers[id].kind = ThinkerKind::LightFlash(f);
-    }
-
-    /// `P_SpawnStrobeFlash`.
-    fn spawn_strobe_flash(&mut self, sec: usize, fast_or_slow: i32, in_sync: bool) {
-        let maxlight = i32::from(self.level.sectors[sec].lightlevel);
-        let mut minlight = self.find_min_surrounding_light(sec, maxlight);
-        if minlight == maxlight {
-            minlight = 0;
-        }
-        // nothing special about it during gameplay
-        self.level.sectors[sec].special = 0;
-        let id = self.add_thinker(ThinkerKind::Strobe(Strobe {
-            sector: sec,
-            count: 0,
-            minlight,
-            maxlight,
-            darktime: fast_or_slow,
-            brighttime: STROBEBRIGHT,
-        }));
-        let count = if !in_sync { (self.rnd.p_random() & 7) + 1 } else { 1 };
-        if let ThinkerKind::Strobe(f) = &mut self.thinkers[id].kind {
-            f.count = count;
-        }
-    }
-
-    /// `T_StrobeFlash`.
-    fn t_strobe_flash(&mut self, id: usize) {
-        let ThinkerKind::Strobe(mut f) = self.thinkers[id].kind else { return };
-        f.count -= 1;
-        if f.count == 0 {
-            let s = &mut self.level.sectors[f.sector];
-            if i32::from(s.lightlevel) == f.minlight {
-                s.lightlevel = f.maxlight as i16;
-                f.count = f.brighttime;
-            } else {
-                s.lightlevel = f.minlight as i16;
-                f.count = f.darktime;
-            }
-        }
-        self.thinkers[id].kind = ThinkerKind::Strobe(f);
-    }
-
-    /// `P_SpawnGlowingLight`.
-    fn spawn_glowing_light(&mut self, sec: usize) {
-        let maxlight = i32::from(self.level.sectors[sec].lightlevel);
-        let minlight = self.find_min_surrounding_light(sec, maxlight);
-        self.add_thinker(ThinkerKind::Glow(Glow { sector: sec, minlight, maxlight, direction: -1 }));
-        self.level.sectors[sec].special = 0;
-    }
-
-    /// `T_Glow`.
-    fn t_glow(&mut self, id: usize) {
-        let ThinkerKind::Glow(mut g) = self.thinkers[id].kind else { return };
-        let s = &mut self.level.sectors[g.sector];
-        match g.direction {
-            -1 => {
-                // DOWN
-                s.lightlevel = s.lightlevel.wrapping_sub(GLOWSPEED);
-                if i32::from(s.lightlevel) <= g.minlight {
-                    s.lightlevel = s.lightlevel.wrapping_add(GLOWSPEED);
-                    g.direction = 1;
-                }
-            }
-            1 => {
-                // UP
-                s.lightlevel = s.lightlevel.wrapping_add(GLOWSPEED);
-                if i32::from(s.lightlevel) >= g.maxlight {
-                    s.lightlevel = s.lightlevel.wrapping_sub(GLOWSPEED);
-                    g.direction = -1;
-                }
-            }
-            _ => {}
-        }
-        self.thinkers[id].kind = ThinkerKind::Glow(g);
-    }
-
-    /// `P_SpawnDoorCloseIn30`.
-    fn spawn_door_close_in_30(&mut self, sec: usize) {
-        let id = self.add_thinker(ThinkerKind::Door(Door {
-            type_: VLD_NORMAL,
-            sector: sec,
-            topheight: 0,
-            speed: VDOORSPEED,
-            direction: 0,
-            topwait: 0,
-            topcountdown: 30 * TICRATE,
-        }));
-        let s = &mut self.level.sectors[sec];
-        s.specialdata = Some(id);
-        s.special = 0;
-    }
-
-    /// `P_SpawnDoorRaiseIn5Mins`.
-    fn spawn_door_raise_in_5_mins(&mut self, sec: usize) {
-        let topheight = self.find_lowest_ceiling_surrounding(sec).wrapping_sub(4 * FRACUNIT);
-        let id = self.add_thinker(ThinkerKind::Door(Door {
-            type_: VLD_RAISEIN5MINS,
-            sector: sec,
-            topheight,
-            speed: VDOORSPEED,
-            direction: 2,
-            topwait: VDOORWAIT,
-            topcountdown: 5 * 60 * TICRATE,
-        }));
-        let s = &mut self.level.sectors[sec];
-        s.specialdata = Some(id);
-        s.special = 0;
-    }
-
-    /// `T_VerticalDoor` (waiting states; moving doors are not ported yet).
-    fn t_vertical_door(&mut self, id: usize) {
-        let ThinkerKind::Door(mut d) = self.thinkers[id].kind else { return };
-        let org = SoundOrigin::Sector(d.sector);
-        match d.direction {
-            0 => {
-                // WAITING
-                d.topcountdown -= 1;
-                if d.topcountdown == 0 {
-                    match d.type_ {
-                        VLD_BLAZERAISE => {
-                            d.direction = -1; // time to go back down
-                            self.start_sound(org, sounds::SFX_BDCLS);
-                        }
-                        VLD_NORMAL => {
-                            d.direction = -1; // time to go back down
-                            self.start_sound(org, sounds::SFX_DORCLS);
-                        }
-                        VLD_CLOSE30THENOPEN => {
-                            d.direction = 1;
-                            self.start_sound(org, sounds::SFX_DOROPN);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            2 => {
-                //  INITIAL WAIT
-                d.topcountdown -= 1;
-                if d.topcountdown == 0 && d.type_ == VLD_RAISEIN5MINS {
-                    d.direction = 1;
-                    d.type_ = VLD_NORMAL;
-                    self.start_sound(org, sounds::SFX_DOROPN);
-                }
-            }
-            -1 | 1 => self.missing("T_VerticalDoor: T_MovePlane"),
-            _ => {}
-        }
-        self.thinkers[id].kind = ThinkerKind::Door(d);
-    }
-
-    // ------------------------------------------------------------ enemies
-
-    /// `P_LookForPlayers`.
-    fn look_for_players(&mut self, actor: usize, allaround: bool) -> bool {
-        let mut c = 0;
-        let stop = (self.mo(actor).lastlook - 1) & 3;
-        loop {
-            let ll = self.mo(actor).lastlook;
-            let advance = |w: &mut World| {
-                let m = w.mo_mut(actor);
-                m.lastlook = (m.lastlook + 1) & 3;
-            };
-            if !self.playeringame[ll as usize] {
-                advance(self);
-                continue;
-            }
-            let was = c;
-            c += 1;
-            if was == 2 || ll == stop {
-                // done looking
-                return false;
-            }
-            let player = &self.players[ll as usize];
-            if player.health <= 0 {
-                advance(self);
-                continue; // dead
-            }
-            let pmo = player.mo.expect("player in game has a mobj");
-            if !self.check_sight(actor, pmo) {
-                advance(self);
-                continue; // out of sight
-            }
-            if !allaround {
-                let (a, p) = (self.mo(actor), self.mo(pmo));
-                let an = point_to_angle2(a.x, a.y, p.x, p.y).wrapping_sub(a.angle);
-                if an > ANG90 && an < ANG270 {
-                    let dist = aprox_distance(p.x.wrapping_sub(a.x), p.y.wrapping_sub(a.y));
-                    // if real close, react anyway
-                    if dist > MELEERANGE {
-                        advance(self);
-                        continue; // behind back
-                    }
-                }
-            }
-            self.mo_mut(actor).target = Some(pmo);
-            return true;
-        }
-    }
-
-    /// `A_Look`.
-    fn a_look(&mut self, actor: usize) {
-        self.mo_mut(actor).threshold = 0; // any shot will wake up
-        let sec = self.level.subsectors[self.mo(actor).subsector].sector;
-        let targ = self.level.sectors[sec].soundtarget;
-        let mut see = false;
-        if let Some(t) = targ {
-            if self.is_mobj(t) && self.mo(t).flags & info::MF_SHOOTABLE != 0 {
-                self.mo_mut(actor).target = Some(t);
-                if self.mo(actor).flags & info::MF_AMBUSH != 0 {
-                    if self.check_sight(actor, t) {
-                        see = true;
-                    }
-                } else {
-                    see = true;
-                }
-            }
-        }
-        if !see && !self.look_for_players(actor, false) {
-            return;
-        }
-        // go into chase state
-        let info = self.mobjinfo[self.mo(actor).type_ as usize];
-        if info.seesound != 0 {
-            let sound = match info.seesound {
-                sounds::SFX_POSIT1 | sounds::SFX_POSIT2 | sounds::SFX_POSIT3 => {
-                    sounds::SFX_POSIT1 + self.rnd.p_random() % 3
-                }
-                sounds::SFX_BGSIT1 | sounds::SFX_BGSIT2 => sounds::SFX_BGSIT1 + self.rnd.p_random() % 2,
-                s => s,
-            };
-            let t = self.mo(actor).type_;
-            if t == info::MT_SPIDER || t == info::MT_CYBORG {
-                // full volume
-                self.start_sound(SoundOrigin::None, sound);
-            } else {
-                self.start_sound(SoundOrigin::Mobj(actor), sound);
-            }
-        }
-        self.set_mobj_state(actor, info.seestate);
-    }
 }

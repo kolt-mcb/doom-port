@@ -178,7 +178,11 @@ impl Game {
             gametic: 0,
         };
         // S_Init (sfxVolume * 8, musicVolume * 8) with the default config.
-        g.music.push(MusicEvent::Volume(8 * 8));
+        g.push_music(MusicEvent::Volume(8 * 8));
+        g.world.snd.init_lengths(&mut g.wad);
+        g.world.has_map31 = g.wad.check_num_for_name(b"map31") >= 0;
+        g.world.textureheight = g.rd.textureheight.clone();
+        g.world.init_switch_list(&g.rd);
         if !g.opts.autostart {
             return Ok(None);
         }
@@ -258,6 +262,7 @@ impl Game {
     pub fn do_load_level(&mut self) -> Result<(), WadError> {
         // Set the sky map.
         self.skyflatnum = self.rd.flat_num_for_name(&self.wad, b"F_SKY1")?;
+        self.world.skyflatnum = self.skyflatnum;
         let w = &mut self.world;
         if w.gamemode == GameMode::Commercial
             && (w.gameversion == GameVersion::Final2 || w.gameversion == GameVersion::Chex)
@@ -332,6 +337,9 @@ impl Game {
     /// `S_Start`: the level's music (no sound is playing at a level start
     /// from the command line).
     fn s_start(&mut self) -> Result<(), WadError> {
+        // kill all playing sounds at start of level
+        //  (trust me - a good idea)
+        self.world.stop_all_channels();
         let w = &self.world;
         let mnum = if w.gamemode == GameMode::Commercial {
             sounds::MUS_RUNNIN + w.gamemap - 1
@@ -373,17 +381,32 @@ impl Game {
         let name = format!("d_{}", sounds::S_MUSIC_NAMES[musicnum as usize]);
         let lump = self.wad.get_num_for_name(name.as_bytes())?;
         let data = self.wad.cache_lump_num(lump)?;
-        self.music.push(MusicEvent::Register { len: data.len(), hash: Fnv64::hash(data) });
-        self.music.push(MusicEvent::Play { looping });
+        let ev = MusicEvent::Register { len: data.len(), hash: Fnv64::hash(data) };
+        self.push_music(ev);
+        self.push_music(MusicEvent::Play { looping });
         self.mus_playing = Some(musicnum);
         Ok(())
+    }
+
+    /// Tells the music device (`M ...` lines, in order with the sound
+    /// device's lines).
+    pub fn push_music(&mut self, e: MusicEvent) {
+        let line = match &e {
+            MusicEvent::Volume(v) => format!("M volume {v}"),
+            MusicEvent::Register { len, hash } => format!("M register {len} {hash:016x}"),
+            MusicEvent::Play { looping } => format!("M play {}", i32::from(*looping)),
+            MusicEvent::Stop => "M stop".to_string(),
+            MusicEvent::Unregister => "M unregister".to_string(),
+        };
+        self.world.snd.music_line(line);
+        self.music.push(e);
     }
 
     /// `S_StopMusic`.
     pub fn stop_music(&mut self) {
         if self.mus_playing.is_some() {
-            self.music.push(MusicEvent::Stop);
-            self.music.push(MusicEvent::Unregister);
+            self.push_music(MusicEvent::Stop);
+            self.push_music(MusicEvent::Unregister);
             self.mus_playing = None;
         }
     }
