@@ -21,5 +21,6 @@ pub mod tables;
 mod tables_data;
 pub mod trace;
 pub mod video;
+pub mod view;
 pub mod wad;
 pub mod world;
