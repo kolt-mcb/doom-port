@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod script;
+mod texturemode;
 mod wadmode;
 
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -42,7 +43,7 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "wad" {
+    if mode != "wad" && mode != "texture" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
@@ -60,7 +61,8 @@ fn main() -> ExitCode {
         }
     }
 
-    let (end, code) = match wadmode::run(&sc, &mut out) {
+    let result = if mode == "texture" { texturemode::run(&sc, &mut out) } else { wadmode::run(&sc, &mut out) };
+    let (end, code) = match result {
         Ok(()) => ("done", 0),
         Err(wadmode::Stop::Die(msg)) => {
             eprintln!("doomrs-harness: {msg}");
