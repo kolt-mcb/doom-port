@@ -166,6 +166,7 @@ impl Game {
         let rd = RenderData::init(&mut wad)?;
         let mut world = World::new(gamemode, gameversion);
         world.nomonsters = opts.nomonsters;
+        world.fastparm = opts.fastparm;
         let mut g = Game {
             wad,
             rd,

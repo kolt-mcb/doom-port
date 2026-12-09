@@ -183,6 +183,7 @@ impl MainLoop {
             counts -= 1;
             let slot = self.gametic as usize % BACKUPTICS;
             let cmd = self.ticdata[slot];
+            g.world.gametic = self.gametic;
             self.g_ticker(g, cmd, hooks)?;
             self.gametic += 1;
             g.gametic = self.gametic;

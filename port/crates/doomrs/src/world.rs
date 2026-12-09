@@ -459,6 +459,18 @@ pub struct World {
     pub secretexit: bool,
     /// The IWAD has a MAP31 lump (for `G_SecretExitLevel`).
     pub has_map31: bool,
+    /// `gametic` while `G_Ticker` runs (A_Tracer reads it).
+    pub gametic: i32,
+    /// `fastparm`.
+    pub fastparm: bool,
+    /// p_enemy.c globals: `viletryx`, `viletryy`, `corpsehit`.
+    pub(crate) viletryx: Fixed,
+    pub(crate) viletryy: Fixed,
+    pub(crate) corpsehit: Option<usize>,
+    /// `braintargets`, `braintargeton`, A_BrainSpit's static `easy`.
+    pub(crate) braintargets: Vec<usize>,
+    pub(crate) braintargeton: usize,
+    pub(crate) brain_easy: i32,
 }
 
 impl World {
@@ -505,6 +517,14 @@ impl World {
             gameaction: 0,
             secretexit: false,
             has_map31: false,
+            gametic: 0,
+            fastparm: false,
+            viletryx: 0,
+            viletryy: 0,
+            corpsehit: None,
+            braintargets: Vec::new(),
+            braintargeton: 0,
+            brain_easy: 0,
         }
     }
 
