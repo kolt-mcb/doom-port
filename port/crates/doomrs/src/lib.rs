@@ -6,4 +6,5 @@
 #![forbid(unsafe_code)]
 
 pub mod trace;
+pub mod video;
 pub mod wad;

@@ -5,6 +5,7 @@
 //! case as skipped, not failed.
 #![forbid(unsafe_code)]
 
+mod patchmode;
 mod script;
 mod wadmode;
 
@@ -42,7 +43,7 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "wad" {
+    if mode != "wad" && mode != "patch" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
@@ -60,7 +61,12 @@ fn main() -> ExitCode {
         }
     }
 
-    let (end, code) = match wadmode::run(&sc, &mut out) {
+    let mut fullbuf: Vec<u8> = Vec::new();
+    let res = match mode {
+        "patch" => patchmode::run(&sc, &mut out, full.as_ref().map(|_| &mut fullbuf)),
+        _ => wadmode::run(&sc, &mut out),
+    };
+    let (end, code) = match res {
         Ok(()) => ("done", 0),
         Err(wadmode::Stop::Die(msg)) => {
             eprintln!("doomrs-harness: {msg}");
@@ -74,6 +80,11 @@ fn main() -> ExitCode {
     out.extend_from_slice(format!("END {end} frames=0 tick=0\n").as_bytes());
     if std::fs::write(&outpath, &out).is_err() {
         return ExitCode::from(2);
+    }
+    if let Some(f) = &full {
+        if std::fs::write(path(f), &fullbuf).is_err() {
+            return ExitCode::from(2);
+        }
     }
     ExitCode::from(code)
 }
