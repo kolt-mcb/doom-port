@@ -5,6 +5,7 @@
 //! case as skipped, not failed.
 #![forbid(unsafe_code)]
 
+mod mathmode;
 mod script;
 mod wadmode;
 
@@ -42,7 +43,7 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "wad" {
+    if mode != "wad" && mode != "math" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
@@ -60,7 +61,12 @@ fn main() -> ExitCode {
         }
     }
 
-    let (end, code) = match wadmode::run(&sc, &mut out) {
+    let result = if mode == "math" {
+        mathmode::run(&sc, &mut out).map_err(|mathmode::Die(msg)| wadmode::Stop::Die(msg))
+    } else {
+        wadmode::run(&sc, &mut out)
+    };
+    let (end, code) = match result {
         Ok(()) => ("done", 0),
         Err(wadmode::Stop::Die(msg)) => {
             eprintln!("doomrs-harness: {msg}");
