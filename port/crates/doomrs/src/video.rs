@@ -1,41 +1,10 @@
 //! Patch drawing: `V_DrawPatch` and `V_DrawPatchFlipped` of v_video.c.
 
+use crate::patch::PatchBytes;
 use crate::wad::WadError;
 
 pub const SCREENWIDTH: usize = 320;
 pub const SCREENHEIGHT: usize = 200;
-
-/// Bytes of a cached patch lump. Like a zone block, the lump is followed by
-/// 256 zero bytes (spec/HARNESS.md), so reads just past its end give 0.
-struct PatchBytes<'a>(&'a [u8]);
-
-impl PatchBytes<'_> {
-    fn byte(&self, at: i64) -> u8 {
-        if at < 0 {
-            // Before the lump: never reached by a well-formed patch.
-            return 0xff;
-        }
-        let at = at as u64;
-        let len = self.0.len() as u64;
-        if at < len {
-            self.0[at as usize]
-        } else if at < len + 256 {
-            0
-        } else {
-            // Past the zero padding the C reads unrelated memory; stop the
-            // column there (0xff ends a column) rather than loop forever.
-            0xff
-        }
-    }
-
-    fn short(&self, at: i64) -> i32 {
-        i32::from(i16::from_le_bytes([self.byte(at), self.byte(at + 1)]))
-    }
-
-    fn long(&self, at: i64) -> i32 {
-        i32::from_le_bytes([self.byte(at), self.byte(at + 1), self.byte(at + 2), self.byte(at + 3)])
-    }
-}
 
 /// Draws `patch` (a picture-format lump) at (x, y) into the 320x200 `screen`,
 /// mirrored left-right when `flipped`. Errors as the RANGECHECK build does

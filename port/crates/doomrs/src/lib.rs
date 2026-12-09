@@ -8,7 +8,9 @@
 pub mod angle;
 pub mod fixed;
 pub mod maputl;
+mod patch;
 pub mod random;
+pub mod rdata;
 pub mod tables;
 mod tables_data;
 pub mod trace;

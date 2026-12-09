@@ -8,6 +8,7 @@
 mod mathmode;
 mod patchmode;
 mod script;
+mod texturemode;
 mod wadmode;
 
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -44,7 +45,7 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "math" && mode != "wad" && mode != "patch" {
+    if mode != "math" && mode != "wad" && mode != "patch" && mode != "texture" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
@@ -67,6 +68,8 @@ fn main() -> ExitCode {
         mathmode::run(&sc, &mut out).map_err(wadmode::Stop::Die)
     } else if mode == "patch" {
         patchmode::run(&sc, &mut out, &mut fullbuf)
+    } else if mode == "texture" {
+        texturemode::run(&sc, &mut out)
     } else {
         wadmode::run(&sc, &mut out)
     };
