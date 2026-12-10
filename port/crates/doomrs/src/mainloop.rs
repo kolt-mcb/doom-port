@@ -186,6 +186,7 @@ impl MainLoop {
             self.g_ticker(g, cmd, hooks)?;
             self.gametic += 1;
             g.gametic = self.gametic;
+            g.world.gametic = self.gametic;
             // modify command for duplicated tics
             let c = &mut self.ticdata[slot];
             c.chatchar = 0;

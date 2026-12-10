@@ -23,6 +23,7 @@ pub mod map;
 pub mod mainloop;
 pub mod maputl;
 pub mod mobj;
+pub mod monsters;
 pub mod plats;
 pub mod pspr;
 pub mod random;

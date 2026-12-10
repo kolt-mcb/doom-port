@@ -52,13 +52,6 @@ fn main() -> ExitCode {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
-    // Monster AI (sim_combat) is not ported yet: sim mode runs only
-    // -nomonsters games.
-    if mode == "sim" && !sc.args.iter().any(|a| a.eq_ignore_ascii_case(b"-nomonsters")) {
-        eprintln!("doomrs-harness: sim mode with monsters is not implemented yet");
-        return ExitCode::from(3);
-    }
-
     let outpath = path(&args[3]);
     let mut out = format!("doomrs-trace 1 {mode}\n").into_bytes();
     if std::fs::write(&outpath, &out).is_err() {

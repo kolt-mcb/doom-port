@@ -215,6 +215,7 @@ impl Game {
         }
         w.rnd.clear();
         w.respawnmonsters = skill == SK_NIGHTMARE || self.opts.respawnparm;
+        w.fastparm = self.opts.fastparm;
         if self.opts.fastparm || (skill == SK_NIGHTMARE && w.gameskill != SK_NIGHTMARE) {
             for i in info::S_SARG_RUN1..=info::S_SARG_PAIN2 {
                 w.states[i as usize].tics >>= 1;
