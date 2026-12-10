@@ -449,7 +449,9 @@ impl Synth {
                     self.pos += 1;
                     self.apply(e);
                 } else if self.now >= song.length as f64 {
-                    if self.looping {
+                    // A song with no delays at all cannot loop: it would
+                    // replay its events forever without time moving on.
+                    if self.looping && song.length > 0 {
                         self.pos = 0;
                         self.now = 0.0;
                         for v in self.voices.iter_mut() {
@@ -562,5 +564,14 @@ mod tests {
         sy.render(&mut buf);
         let rms = (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt();
         assert!(rms > 0.01, "rms {rms}");
+    }
+
+    #[test]
+    fn zero_length_looping_song_stops() {
+        let mut sy = Synth::new(44100);
+        sy.play(Song { events: vec![(0, Ev::NoteOn(0, 69, 127))], length: 0 }, true);
+        let mut buf = vec![0.0f32; 2 * 441];
+        sy.render(&mut buf);
+        assert!(sy.song.is_none());
     }
 }

@@ -298,6 +298,21 @@ fn main() -> ExitCode {
     }
     let mut k: u64 = 0;
     loop {
+        if g.world.quit {
+            // I_Quit, from the menu's Quit Game: stop the music, let the
+            // quit sound play out (DOS Doom's I_WaitVBL(105), 1.5 s), then
+            // end the program normally.
+            front.flush_sound(&mut g);
+            if let Some(a) = &front.audio {
+                a.send(Msg::Music(None));
+                let until = Instant::now() + Duration::from_millis(1500);
+                while !front.closed && Instant::now() < until {
+                    front.window_events();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
         if g.world.unimplemented.is_some() {
             // The game cannot go on: say why, and keep the last picture
             // up until the window is closed.
