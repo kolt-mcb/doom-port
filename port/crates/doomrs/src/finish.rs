@@ -1288,3 +1288,156 @@ fn draw_patch_col(screen: &mut [u8], x: i32, p: &Patch, col: i32) {
 fn hu_font(font: &[Patch], c: i32) -> Result<&Patch, WadError> {
     font.get(c as usize).ok_or_else(|| WadError(format!("hu_font[{c}] is past the font")))
 }
+
+/// The intermission and finale tables above are copies of the original's;
+/// these tests read the C sources in `ref/` and check every entry.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c_source(file: &str) -> String {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ref/doomgeneric/doomgeneric").join(file);
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    }
+
+    /// The text from `start` to the end of its initializer (`};`), with
+    /// comments removed.
+    fn block(src: &str, start: &str) -> String {
+        let i = src.find(start).unwrap_or_else(|| panic!("{start} not found"));
+        let body = &src[i + start.len()..];
+        let body = &body[..body.find("};").expect("end of initializer")];
+        let mut out = String::new();
+        for line in body.lines() {
+            out.push_str(line.split("//").next().unwrap_or(""));
+            out.push('\n');
+        }
+        out
+    }
+
+    fn ints(s: &str) -> Vec<i32> {
+        s.split(|c: char| !c.is_ascii_digit()).filter(|t| !t.is_empty()).map(|t| t.parse().unwrap()).collect()
+    }
+
+    /// The string a `#define NAME "..."\ "..."` expands to.
+    fn define_string(src: &str, name: &str) -> String {
+        let key = format!("#define {name}");
+        let i = src.find(&key).unwrap_or_else(|| panic!("{key} not found"));
+        let mut s = String::new();
+        let mut rest = &src[i + key.len()..];
+        loop {
+            let line_end = rest.find('\n').unwrap_or(rest.len());
+            let line = &rest[..line_end];
+            let mut chars = line.chars();
+            let mut inside = false;
+            while let Some(c) = chars.next() {
+                match (inside, c) {
+                    (false, '"') => inside = true,
+                    (true, '"') => inside = false,
+                    (true, '\\') => match chars.next() {
+                        Some('n') => s.push('\n'),
+                        Some(o) => s.push(o),
+                        None => {}
+                    },
+                    (true, c) => s.push(c),
+                    _ => {}
+                }
+            }
+            if !line.trim_end().ends_with('\\') || line_end == rest.len() {
+                return s;
+            }
+            rest = &rest[line_end + 1..];
+        }
+    }
+
+    #[test]
+    fn par_times_match_g_game_c() {
+        let src = c_source("g_game.c");
+        let pars = ints(&block(&src, "int pars[4][10] ="));
+        // Episode 0 is `{0}`: one value written, the rest zero.
+        assert_eq!(pars.len(), 1 + 3 * 10);
+        let mut want = vec![0; 10];
+        want.extend_from_slice(&pars[1..]);
+        assert_eq!(PARS.iter().flatten().copied().collect::<Vec<_>>(), want);
+        let cpars = ints(&block(&src, "int cpars[32] ="));
+        assert_eq!(CPARS.to_vec(), cpars);
+    }
+
+    #[test]
+    fn level_nodes_match_wi_stuff_c() {
+        let src = c_source("wi_stuff.c");
+        let v = ints(&block(&src, "static point_t lnodes[NUMEPISODES][NUMMAPS] ="));
+        let ours: Vec<i32> = LNODES.iter().flatten().flat_map(|&(x, y)| [x, y]).collect();
+        assert_eq!(ours, v);
+    }
+
+    #[test]
+    fn animations_match_wi_stuff_c() {
+        let src = c_source("wi_stuff.c");
+        for epsd in 0..3 {
+            let b = block(&src, &format!("static anim_t epsd{epsd}animinfo[] ="));
+            let rows: Vec<&str> = b.lines().map(str::trim).filter(|l| l.starts_with("ANIM(")).collect();
+            let ours = anims_for(epsd);
+            assert_eq!(ours.len(), rows.len(), "episode {epsd}");
+            for (a, row) in ours.iter().zip(&rows) {
+                let args: Vec<&str> = row["ANIM(".len()..row.rfind(')').unwrap()].split(',').map(str::trim).collect();
+                let ty = if args[0] == "ANIM_ALWAYS" { AnimType::Always } else { AnimType::Level };
+                let period = match args[1] {
+                    "TICRATE/3" => TICRATE / 3,
+                    "TICRATE/4" => TICRATE / 4,
+                    other => panic!("period {other}"),
+                };
+                let n: Vec<i32> = args[2..].iter().map(|t| t.parse().unwrap()).collect();
+                assert_eq!((a.type_, a.period, a.nanims, a.x, a.y, a.data1), (ty, period, n[0], n[1], n[2], n[3]), "episode {epsd}: {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn cast_matches_f_finale_c() {
+        let src = c_source("f_finale.c");
+        let names = c_source("d_englsh.h");
+        let info_h = c_source("info.h");
+        let types = &info_h[info_h.find("MT_PLAYER,").unwrap()..];
+        let types: Vec<&str> = types[..types.find("NUMMOBJTYPES").unwrap()]
+            .split(',')
+            .map(|t| t.split("//").next().unwrap().trim())
+            .filter(|t| t.starts_with("MT_"))
+            .collect();
+        let b = block(&src, "castorder[] = {");
+        let rows: Vec<(&str, &str)> = b
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("{CC_"))
+            .map(|l| {
+                let (cc, mt) = l.trim_start_matches('{').split_once(',').unwrap();
+                (cc.trim(), mt.trim().trim_end_matches(&['}', ','][..]).trim())
+            })
+            .collect();
+        assert_eq!(rows.len(), CASTORDER.len());
+        for (i, (cc, mt)) in rows.iter().enumerate() {
+            assert_eq!(ft::CAST_NAMES[i], define_string(&names, cc), "{cc}");
+            let idx = types.iter().position(|t| t == mt).unwrap_or_else(|| panic!("{mt}")) as i32;
+            assert_eq!(CASTORDER[i], idx, "{mt}");
+        }
+    }
+
+    #[test]
+    fn text_screens_match_f_finale_c() {
+        let src = c_source("f_finale.c");
+        let texts = c_source("d_englsh.h");
+        let b = block(&src, "static textscreen_t textscreens[] =");
+        let rows: Vec<Vec<&str>> = b
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("{ doom,") || l.starts_with("{ doom2,"))
+            .map(|l| l.trim_matches(&['{', '}', ','][..]).split(',').map(str::trim).collect())
+            .collect();
+        assert_eq!(rows.len(), TEXTSCREENS.len());
+        for (&(commercial, ep, map, flat, text), r) in TEXTSCREENS.iter().zip(&rows) {
+            assert_eq!(commercial, r[0] == "doom2", "{r:?}");
+            assert_eq!((ep, map), (r[1].parse().unwrap(), r[2].parse().unwrap()), "{r:?}");
+            assert_eq!(flat, r[3].trim_matches('"'), "{r:?}");
+            assert_eq!(text, define_string(&texts, r[4]), "{}", r[4]);
+        }
+    }
+}
