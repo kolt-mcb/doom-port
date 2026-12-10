@@ -1,13 +1,16 @@
-//! Finishing a level, as far as the simulation, the sounds and the clock
-//! see it: `G_DoCompleted`, `G_WorldDone`, `G_PlayerFinishLevel`
-//! (g_game.c), the intermission's ticker (wi_stuff.c `WI_Start`,
-//! `WI_Ticker`, the stats count, the animated backgrounds' random numbers)
-//! and the finale's ticker (f_finale.c `F_StartFinale`, `F_Ticker`).
-//! Drawing is not ported: none of it changes the game state, except the
-//! bunny scroll's sounds (E3 end), which are reported as not ported.
+//! Finishing a level: `G_DoCompleted`, `G_WorldDone`,
+//! `G_PlayerFinishLevel` (g_game.c), the intermission (wi_stuff.c
+//! `WI_Start`, `WI_Ticker`, the stats count, the animated backgrounds) and
+//! its drawing (`WI_Drawer`, single player), and the finale
+//! (f_finale.c: text screens, art screens, the bunny scroll and the Doom II
+//! cast).
 
+use crate::finale_text as ft;
 use crate::game::Game;
+use crate::info;
 use crate::sounds;
+use crate::stbar::Patch;
+use crate::wad::WadError;
 use crate::world::{GameMode, SoundOrigin, BT_ATTACK, BT_USE, GA_NOTHING, GA_VICTORY, GA_WORLDDONE, MAXPLAYERS};
 
 const TICRATE: i32 = 35;
@@ -29,8 +32,6 @@ const CPARS: [i32; 32] = [
     120, 30, // 31-32
 ];
 
-/// `strlen` of the finale texts E1TEXT..E4TEXT (d_englsh.h).
-const E_TEXT_LEN: [usize; 4] = [440, 466, 492, 503];
 const TEXTSPEED: usize = 3;
 const TEXTWAIT: usize = 250;
 
@@ -67,6 +68,9 @@ enum AnimType {
 #[derive(Clone, Copy, Debug)]
 struct Anim {
     type_: AnimType,
+    /// `loc`: where the frames are drawn.
+    x: i32,
+    y: i32,
     period: i32,
     nanims: i32,
     data1: i32,
@@ -74,33 +78,77 @@ struct Anim {
     ctr: i32,
 }
 
-const fn anim(type_: AnimType, period: i32, nanims: i32, data1: i32) -> Anim {
-    Anim { type_, period, nanims, data1, nexttic: 0, ctr: 0 }
+const fn anim(type_: AnimType, period: i32, nanims: i32, x: i32, y: i32, data1: i32) -> Anim {
+    Anim { type_, x, y, period, nanims, data1, nexttic: 0, ctr: 0 }
 }
 
 fn anims_for(epsd: i32) -> Vec<Anim> {
     use AnimType::*;
     let p = TICRATE / 3;
     match epsd {
-        0 => vec![anim(Always, p, 3, 0); 10],
+        0 => [(224, 104), (184, 160), (112, 136), (72, 112), (88, 96), (64, 48), (192, 40), (136, 16), (80, 16), (64, 24)]
+            .iter()
+            .map(|&(x, y)| anim(Always, p, 3, x, y, 0))
+            .collect(),
         1 => vec![
-            anim(Level, p, 1, 1),
-            anim(Level, p, 1, 2),
-            anim(Level, p, 1, 3),
-            anim(Level, p, 1, 4),
-            anim(Level, p, 1, 5),
-            anim(Level, p, 1, 6),
-            anim(Level, p, 1, 7),
-            anim(Level, p, 3, 8),
-            anim(Level, p, 1, 8),
+            anim(Level, p, 1, 128, 136, 1),
+            anim(Level, p, 1, 128, 136, 2),
+            anim(Level, p, 1, 128, 136, 3),
+            anim(Level, p, 1, 128, 136, 4),
+            anim(Level, p, 1, 128, 136, 5),
+            anim(Level, p, 1, 128, 136, 6),
+            anim(Level, p, 1, 128, 136, 7),
+            anim(Level, p, 3, 192, 144, 8),
+            anim(Level, p, 1, 128, 136, 8),
         ],
         2 => {
-            let mut v = vec![anim(Always, p, 3, 0); 5];
-            v.push(anim(Always, TICRATE / 4, 3, 0));
+            let mut v: Vec<Anim> = [(104, 168), (40, 136), (160, 96), (104, 80), (120, 32)]
+                .iter()
+                .map(|&(x, y)| anim(Always, p, 3, x, y, 0))
+                .collect();
+            v.push(anim(Always, TICRATE / 4, 3, 40, 0, 0));
             v
         }
         _ => Vec::new(),
     }
+}
+
+/// `lnodes`: where each level sits on the episode maps (episode 4 has
+/// none).
+const LNODES: [[(i32, i32); 9]; 3] = [
+    [(185, 164), (148, 143), (69, 122), (209, 102), (116, 89), (166, 55), (71, 56), (135, 29), (71, 24)],
+    [(254, 25), (97, 50), (188, 64), (128, 78), (214, 92), (133, 130), (208, 136), (148, 140), (235, 158)],
+    [(156, 168), (48, 154), (174, 95), (265, 75), (130, 48), (279, 23), (198, 48), (140, 25), (281, 136)],
+];
+
+const WI_TITLEY: i32 = 2;
+const SP_STATSX: i32 = 50;
+const SP_STATSY: i32 = 50;
+const SP_TIMEX: i32 = 16;
+const SP_TIMEY: i32 = 200 - 32;
+const NUMCMAPS: i32 = 32;
+
+/// The patches `WI_loadData` caches (the ones single player draws).
+#[derive(Clone, Debug, Default)]
+struct WiGfx {
+    lnames: Vec<Patch>,
+    yah: Vec<Patch>,
+    splat: Patch,
+    /// `anims[epsd][j].p[i]`.
+    anims: Vec<Vec<Patch>>,
+    wiminus: Patch,
+    num: Vec<Patch>,
+    percent: Patch,
+    finished: Patch,
+    entering: Patch,
+    kills: Patch,
+    sp_secret: Patch,
+    items: Patch,
+    colon: Patch,
+    timepatch: Patch,
+    sucks: Patch,
+    par: Patch,
+    background: Patch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +176,8 @@ pub struct Intermission {
     /// The static `anims[]` of every episode (they keep their counters
     /// from one intermission to the next).
     anims: [Vec<Anim>; 3],
+    snl_pointeron: bool,
+    gfx: WiGfx,
 }
 
 impl Default for Intermission {
@@ -146,6 +196,8 @@ impl Default for Intermission {
             cnt_par: 0,
             cnt_pause: 0,
             anims: [anims_for(0), anims_for(1), anims_for(2)],
+            snl_pointeron: false,
+            gfx: WiGfx::default(),
         }
     }
 }
@@ -154,19 +206,82 @@ impl Default for Intermission {
 enum FinaleStage {
     Text,
     ArtScreen,
+    Cast,
 }
+
+/// `textscreens` (Doom and Doom II entries): (commercial, episode, map,
+/// flat, text).
+const TEXTSCREENS: [(bool, i32, i32, &str, &str); 10] = [
+    (false, 1, 8, "FLOOR4_8", ft::E1TEXT),
+    (false, 2, 8, "SFLR6_1", ft::E2TEXT),
+    (false, 3, 8, "MFLR8_4", ft::E3TEXT),
+    (false, 4, 8, "MFLR8_3", ft::E4TEXT),
+    (true, 1, 6, "SLIME16", ft::C1TEXT),
+    (true, 1, 11, "RROCK14", ft::C2TEXT),
+    (true, 1, 20, "RROCK07", ft::C3TEXT),
+    (true, 1, 30, "RROCK17", ft::C4TEXT),
+    (true, 1, 15, "RROCK13", ft::C5TEXT),
+    (true, 1, 31, "RROCK19", ft::C6TEXT),
+];
+
+/// `castorder` (the names are `CAST_NAMES`).
+const CASTORDER: [i32; 17] = [
+    info::MT_POSSESSED,
+    info::MT_SHOTGUY,
+    info::MT_CHAINGUY,
+    info::MT_TROOP,
+    info::MT_SERGEANT,
+    info::MT_SKULL,
+    info::MT_HEAD,
+    info::MT_KNIGHT,
+    info::MT_BRUISER,
+    info::MT_BABY,
+    info::MT_PAIN,
+    info::MT_UNDEAD,
+    info::MT_FATSO,
+    info::MT_VILE,
+    info::MT_SPIDER,
+    info::MT_CYBORG,
+    info::MT_PLAYER,
+];
+
+const HU_FONTSTART: i32 = b'!' as i32;
+const HU_FONTSIZE: i32 = (b'_' - b'!') as i32 + 1;
 
 /// The finale's state (f_finale.c statics).
 #[derive(Clone, Debug)]
 pub struct Finale {
     stage: FinaleStage,
     count: i32,
-    textlen: usize,
+    text: &'static str,
+    flat: &'static str,
+    castnum: usize,
+    casttics: i32,
+    caststate: i32,
+    castdeath: bool,
+    castframes: i32,
+    castonmelee: i32,
+    castattacking: bool,
+    /// `F_BunnyScroll`'s static `laststage`.
+    laststage: i32,
 }
 
 impl Default for Finale {
     fn default() -> Self {
-        Finale { stage: FinaleStage::Text, count: 0, textlen: 0 }
+        Finale {
+            stage: FinaleStage::Text,
+            count: 0,
+            text: "",
+            flat: "",
+            castnum: 0,
+            casttics: 0,
+            caststate: 0,
+            castdeath: false,
+            castframes: 0,
+            castonmelee: 0,
+            castattacking: false,
+            laststage: 0,
+        }
     }
 }
 
@@ -198,7 +313,9 @@ fn player_finish_level(g: &mut Game, pn: usize) {
 
 /// `G_DoCompleted`: returns the intermission's start data, or `None` when
 /// the game goes to the victory finale (`gameaction = ga_victory`).
-pub fn do_completed(g: &mut Game) -> Option<WbStart> {
+/// `wminfo` is a global in C: `prev_next` is its `next`, which a Doom II
+/// secret exit from a map other than 15 and 31 leaves as it was.
+pub fn do_completed(g: &mut Game, prev_next: i32) -> Option<WbStart> {
     g.world.gameaction = GA_NOTHING;
     for i in 0..MAXPLAYERS {
         if g.world.playeringame[i] {
@@ -226,6 +343,7 @@ pub fn do_completed(g: &mut Game) -> Option<WbStart> {
         didsecret: w.players[cp].didsecret != 0,
         epsd: w.gameepisode - 1,
         last: w.gamemap - 1,
+        next: prev_next,
         ..WbStart::default()
     };
     // wminfo.next is 0 biased, unlike gamemap
@@ -295,7 +413,7 @@ pub fn world_done(g: &mut Game) -> bool {
 
 impl Intermission {
     /// `WI_Start` (single player).
-    pub fn start(&mut self, g: &mut Game, wbs: WbStart) {
+    pub fn start(&mut self, g: &mut Game, wbs: WbStart) -> Result<(), WadError> {
         // WI_initVariables
         self.wbs = wbs;
         self.acceleratestage = false;
@@ -324,6 +442,73 @@ impl Intermission {
         self.cnt_par = -1;
         self.cnt_pause = TICRATE;
         self.init_animated_back(g);
+        self.load_data(g)
+    }
+
+    /// `WI_loadData`: caches every patch, in the C order (a missing lump
+    /// is an error at the same point).
+    fn load_data(&mut self, g: &mut Game) -> Result<(), WadError> {
+        let commercial = g.world.gamemode == GameMode::Commercial;
+        let retail = g.world.gamemode == GameMode::Retail;
+        let wad = &mut g.wad;
+        let epsd = self.wbs.epsd;
+        let mut x = WiGfx::default();
+        let mut load = |name: String| Patch::load(wad, name.as_bytes());
+        if commercial {
+            for i in 0..NUMCMAPS {
+                x.lnames.push(load(format!("CWILV{i:02}"))?);
+            }
+        } else {
+            for i in 0..9 {
+                x.lnames.push(load(format!("WILV{epsd}{i}"))?);
+            }
+            x.yah.push(load("WIURH0".into())?);
+            x.yah.push(load("WIURH1".into())?);
+            x.splat = load("WISPLAT".into())?;
+            if epsd < 3 {
+                for (j, a) in self.anims[epsd as usize].iter().enumerate() {
+                    let mut ps = Vec::new();
+                    for i in 0..a.nanims {
+                        if epsd != 1 || j != 8 {
+                            ps.push(load(format!("WIA{epsd}{j:02}{i:02}"))?);
+                        } else {
+                            // HACK ALERT!
+                            ps.push(x.anims[4].get(i as usize).cloned().unwrap_or_default());
+                        }
+                    }
+                    x.anims.push(ps);
+                }
+            }
+        }
+        x.wiminus = load("WIMINUS".into())?;
+        for i in 0..10 {
+            x.num.push(load(format!("WINUM{i}"))?);
+        }
+        x.percent = load("WIPCNT".into())?;
+        x.finished = load("WIF".into())?;
+        x.entering = load("WIENTER".into())?;
+        x.kills = load("WIOSTK".into())?;
+        load("WIOSTS".into())?;
+        x.sp_secret = load("WISCRT2".into())?;
+        x.items = load("WIOSTI".into())?;
+        load("WIFRGS".into())?;
+        x.colon = load("WICOLON".into())?;
+        x.timepatch = load("WITIME".into())?;
+        x.sucks = load("WISUCKS".into())?;
+        x.par = load("WIPAR".into())?;
+        load("WIKILRS".into())?;
+        load("WIVCTMS".into())?;
+        load("WIMSTT".into())?;
+        for i in 0..MAXPLAYERS {
+            load(format!("STPB{i}"))?;
+            load(format!("WIBP{}", i + 1))?;
+        }
+        let bg = if commercial || (retail && epsd == 3) { "INTERPIC".to_string() } else { format!("WIMAP{epsd}") };
+        x.background = load(bg)?;
+        load("STFST01".into())?;
+        load("STFDEAD0".into())?;
+        self.gfx = x;
+        Ok(())
     }
 
     fn anims_active(&self, g: &Game) -> bool {
@@ -512,7 +697,7 @@ impl Intermission {
     }
 
     /// `WI_Ticker`. Returns `Next::WorldDone` when it called `G_WorldDone`.
-    pub fn ticker(&mut self, g: &mut Game) -> Result<Next, crate::wad::WadError> {
+    pub fn ticker(&mut self, g: &mut Game) -> Result<Next, WadError> {
         // counter for general background animation
         self.bcnt += 1;
         if self.bcnt == 1 {
@@ -532,6 +717,8 @@ impl Intermission {
                 self.cnt -= 1;
                 if self.cnt == 0 || self.acceleratestage {
                     self.init_no_state();
+                } else {
+                    self.snl_pointeron = (self.cnt & 31) < 20;
                 }
             }
             WiState::NoState => {
@@ -549,22 +736,235 @@ impl Intermission {
     pub fn next_map(&self) -> i32 {
         self.wbs.next
     }
+
+    /// `WI_Drawer` (single player).
+    pub fn drawer(&mut self, screen: &mut [u8], gamemode: GameMode) -> Result<(), WadError> {
+        let commercial = gamemode == GameMode::Commercial;
+        match self.state {
+            WiState::StatCount => self.draw_stats(screen, commercial),
+            WiState::ShowNextLoc => self.draw_show_next_loc(screen, commercial),
+            WiState::NoState => {
+                self.snl_pointeron = true;
+                self.draw_show_next_loc(screen, commercial)
+            }
+        }
+    }
+
+    /// `WI_drawLF`: "<Levelname> Finished!".
+    fn draw_lf(&self, screen: &mut [u8], commercial: bool) -> Result<(), WadError> {
+        let x = &self.gfx;
+        let mut y = WI_TITLEY;
+        let last = self.wbs.last;
+        if !commercial || last < NUMCMAPS {
+            let l = lname(x, last)?;
+            l.draw(screen, (320 - l.width()) / 2, y)?;
+            y += (5 * l.height()) / 4;
+            x.finished.draw(screen, (320 - x.finished.width()) / 2, y)?;
+        } else if last > NUMCMAPS {
+            // Doom bombs out here with a Bad V_DrawPatch error.
+            return Err(WadError(format!(
+                "Bad V_DrawPatch x={} y={} patch.width=320 patch.height=200 topoffset=1 leftoffset=1",
+                -1,
+                y - 1
+            )));
+        }
+        Ok(())
+    }
+
+    /// `WI_drawEL`: "Entering <LevelName>".
+    fn draw_el(&self, screen: &mut [u8]) -> Result<(), WadError> {
+        let x = &self.gfx;
+        let mut y = WI_TITLEY;
+        x.entering.draw(screen, (320 - x.entering.width()) / 2, y)?;
+        let l = lname(x, self.wbs.next)?;
+        y += (5 * l.height()) / 4;
+        l.draw(screen, (320 - l.width()) / 2, y)
+    }
+
+    /// `WI_drawOnLnode`: the first of `c` that fits.
+    fn draw_on_lnode(&self, screen: &mut [u8], n: i32, c: &[&Patch]) -> Result<(), WadError> {
+        let Some(&(nx, ny)) = LNODES.get(self.wbs.epsd as usize).and_then(|e| e.get(n as usize)) else {
+            return Ok(());
+        };
+        for p in c.iter().take(2) {
+            let left = nx - p.leftoffset();
+            let top = ny - p.topoffset();
+            let right = left + p.width();
+            let bottom = top + p.height();
+            if left >= 0 && right < 320 && top >= 0 && bottom < 200 {
+                return p.draw(screen, nx, ny);
+            }
+        }
+        // "Could not place patch on level %d" goes to stdout only
+        Ok(())
+    }
+
+    /// `WI_drawAnimatedBack`.
+    fn draw_animated_back(&self, screen: &mut [u8], commercial: bool) -> Result<(), WadError> {
+        if commercial || self.wbs.epsd > 2 {
+            return Ok(());
+        }
+        for (a, ps) in self.anims[self.wbs.epsd as usize].iter().zip(&self.gfx.anims) {
+            if a.ctr >= 0 {
+                if let Some(p) = ps.get(a.ctr as usize) {
+                    p.draw(screen, a.x, a.y)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `WI_drawNum`: returns the new x.
+    fn draw_num(&self, screen: &mut [u8], mut x: i32, y: i32, mut n: i32, mut digits: i32) -> Result<i32, WadError> {
+        let num = &self.gfx.num;
+        let fontwidth = num[0].width();
+        if digits < 0 {
+            if n == 0 {
+                digits = 1; // make variable-length zeros 1 digit long
+            } else {
+                digits = 0;
+                let mut temp = n;
+                while temp != 0 {
+                    temp /= 10;
+                    digits += 1;
+                }
+            }
+        }
+        let neg = n < 0;
+        if neg {
+            n = n.wrapping_neg();
+        }
+        // if non-number, do not draw it
+        if n == 1994 {
+            return Ok(0);
+        }
+        while digits > 0 {
+            digits -= 1;
+            x -= fontwidth;
+            num[(n % 10).unsigned_abs() as usize].draw(screen, x, y)?;
+            n /= 10;
+        }
+        if neg {
+            x -= 8;
+            self.gfx.wiminus.draw(screen, x, y)?;
+        }
+        Ok(x)
+    }
+
+    /// `WI_drawPercent`.
+    fn draw_percent(&self, screen: &mut [u8], x: i32, y: i32, p: i32) -> Result<(), WadError> {
+        if p < 0 {
+            return Ok(());
+        }
+        self.gfx.percent.draw(screen, x, y)?;
+        self.draw_num(screen, x, y, p, -1)?;
+        Ok(())
+    }
+
+    /// `WI_drawTime`.
+    fn draw_time(&self, screen: &mut [u8], mut x: i32, y: i32, t: i32) -> Result<(), WadError> {
+        if t < 0 {
+            return Ok(());
+        }
+        let colon = &self.gfx.colon;
+        if t <= 61 * 59 {
+            let mut div = 1;
+            loop {
+                let n = (t / div) % 60;
+                x = self.draw_num(screen, x, y, n, 2)? - colon.width();
+                div *= 60;
+                if div == 60 || t / div != 0 {
+                    colon.draw(screen, x, y)?;
+                }
+                if t / div == 0 {
+                    break;
+                }
+            }
+        } else {
+            // "sucks"
+            let s = &self.gfx.sucks;
+            s.draw(screen, x - s.width(), y)?;
+        }
+        Ok(())
+    }
+
+    /// `WI_drawStats`.
+    fn draw_stats(&self, screen: &mut [u8], commercial: bool) -> Result<(), WadError> {
+        let x = &self.gfx;
+        let lh = (3 * x.num[0].height()) / 2;
+        x.background.draw(screen, 0, 0)?;
+        self.draw_animated_back(screen, commercial)?;
+        self.draw_lf(screen, commercial)?;
+        x.kills.draw(screen, SP_STATSX, SP_STATSY)?;
+        self.draw_percent(screen, 320 - SP_STATSX, SP_STATSY, self.cnt_kills)?;
+        x.items.draw(screen, SP_STATSX, SP_STATSY + lh)?;
+        self.draw_percent(screen, 320 - SP_STATSX, SP_STATSY + lh, self.cnt_items)?;
+        x.sp_secret.draw(screen, SP_STATSX, SP_STATSY + 2 * lh)?;
+        self.draw_percent(screen, 320 - SP_STATSX, SP_STATSY + 2 * lh, self.cnt_secret)?;
+        x.timepatch.draw(screen, SP_TIMEX, SP_TIMEY)?;
+        self.draw_time(screen, 320 / 2 - SP_TIMEX, SP_TIMEY, self.cnt_time)?;
+        if self.wbs.epsd < 3 {
+            x.par.draw(screen, 320 / 2 + SP_TIMEX, SP_TIMEY)?;
+            self.draw_time(screen, 320 - SP_TIMEX, SP_TIMEY, self.cnt_par)?;
+        }
+        Ok(())
+    }
+
+    /// `WI_drawShowNextLoc`.
+    fn draw_show_next_loc(&self, screen: &mut [u8], commercial: bool) -> Result<(), WadError> {
+        let x = &self.gfx;
+        x.background.draw(screen, 0, 0)?;
+        self.draw_animated_back(screen, commercial)?;
+        if !commercial {
+            if self.wbs.epsd > 2 {
+                return self.draw_el(screen);
+            }
+            let last = if self.wbs.last == 8 { self.wbs.next - 1 } else { self.wbs.last };
+            // draw a splat on taken cities.
+            for i in 0..=last {
+                self.draw_on_lnode(screen, i, &[&x.splat])?;
+            }
+            // splat the secret level?
+            if self.wbs.didsecret {
+                self.draw_on_lnode(screen, 8, &[&x.splat])?;
+            }
+            // draw flashing ptr
+            if self.snl_pointeron {
+                self.draw_on_lnode(screen, self.wbs.next, &[&x.yah[0], &x.yah[1]])?;
+            }
+        }
+        // draws which level you are entering..
+        if !commercial || self.wbs.next != 30 {
+            self.draw_el(screen)?;
+        }
+        Ok(())
+    }
+}
+
+/// `lnames[n]` (an index past the loaded names reads a null pointer in C).
+fn lname(x: &WiGfx, n: i32) -> Result<&Patch, WadError> {
+    usize::try_from(n)
+        .ok()
+        .and_then(|n| x.lnames.get(n))
+        .ok_or_else(|| WadError(format!("intermission: no level name patch {n}")))
 }
 
 impl Finale {
-    /// `F_StartFinale`.
-    pub fn start(&mut self, g: &mut Game) -> Result<(), crate::wad::WadError> {
+    /// `F_StartFinale` (the caller sets `gamestate`, `viewactive` and
+    /// `automapactive`).
+    pub fn start(&mut self, g: &mut Game) -> Result<(), WadError> {
         g.world.gameaction = GA_NOTHING;
-        if g.world.gamemode == GameMode::Commercial {
+        let commercial = g.world.gamemode == GameMode::Commercial;
+        if commercial {
             g.change_music(sounds::MUS_READ_M, true)?;
         } else {
             g.change_music(sounds::MUS_VICTOR, true)?;
         }
         // Find the right screen and set the text and background
-        self.textlen = 0;
-        if g.world.gamemode != GameMode::Commercial && g.world.gamemap == 8 {
-            if let Some(&l) = E_TEXT_LEN.get((g.world.gameepisode - 1) as usize) {
-                self.textlen = l;
+        for &(c, episode, level, flat, text) in TEXTSCREENS.iter() {
+            if c == commercial && (commercial || g.world.gameepisode == episode) && g.world.gamemap == level {
+                self.text = text;
+                self.flat = flat;
             }
         }
         self.stage = FinaleStage::Text;
@@ -572,38 +972,319 @@ impl Finale {
         Ok(())
     }
 
+    /// `F_Responder`: true when the finale ate the event.
+    pub fn responder(&mut self, g: &mut Game, keydown: bool) -> bool {
+        if self.stage != FinaleStage::Cast {
+            return false;
+        }
+        // F_CastResponder
+        if !keydown {
+            return false;
+        }
+        if self.castdeath {
+            return true; // already in dying frames
+        }
+        // go into death frame
+        let mi = g.world.mobjinfo[CASTORDER[self.castnum] as usize].clone();
+        self.castdeath = true;
+        self.caststate = mi.deathstate;
+        self.casttics = g.world.states[self.caststate as usize].tics;
+        self.castframes = 0;
+        self.castattacking = false;
+        if mi.deathsound != 0 {
+            g.world.start_sound(SoundOrigin::None, mi.deathsound);
+        }
+        true
+    }
+
     /// `F_Ticker`.
-    pub fn ticker(&mut self, g: &mut Game) -> Result<Next, crate::wad::WadError> {
-        let w = &mut g.world;
+    pub fn ticker(&mut self, g: &mut Game) -> Result<Next, WadError> {
         let mut next = Next::Stay;
         // check for skipping
-        if w.gamemode == GameMode::Commercial && self.count > 50 {
+        if g.world.gamemode == GameMode::Commercial && self.count > 50 {
             // go on to the next level
-            if (0..MAXPLAYERS).any(|i| w.players[i].cmd.buttons != 0) {
-                if w.gamemap == 30 {
-                    w.missing("F_StartCast");
-                    return Ok(Next::Stay);
+            if (0..MAXPLAYERS).any(|i| g.world.players[i].cmd.buttons != 0) {
+                if g.world.gamemap == 30 {
+                    self.start_cast(g)?;
+                    next = Next::ForceWipe;
+                } else {
+                    g.world.gameaction = GA_WORLDDONE;
                 }
-                w.gameaction = GA_WORLDDONE;
             }
         }
         // advance animation
         self.count += 1;
-        if w.gamemode == GameMode::Commercial {
+        if self.stage == FinaleStage::Cast {
+            self.cast_ticker(g);
             return Ok(next);
         }
-        if self.stage == FinaleStage::Text && self.count as usize > self.textlen * TEXTSPEED + TEXTWAIT {
+        if g.world.gamemode == GameMode::Commercial {
+            return Ok(next);
+        }
+        if self.stage == FinaleStage::Text && self.count as usize > self.text.len() * TEXTSPEED + TEXTWAIT {
             self.count = 0;
             self.stage = FinaleStage::ArtScreen;
             next = Next::ForceWipe; // force a wipe
-            if w.gameepisode == 3 {
+            if g.world.gameepisode == 3 {
                 // S_StartMusic (mus_bunny)
                 g.change_music(sounds::MUS_BUNNY, false)?;
             }
         }
-        if self.stage == FinaleStage::ArtScreen && g.world.gameepisode == 3 && self.count >= 1130 {
-            g.world.missing("F_BunnyScroll sounds");
-        }
         Ok(next)
     }
+
+    /// `F_StartCast` (the caller forces a wipe).
+    fn start_cast(&mut self, g: &mut Game) -> Result<(), WadError> {
+        self.castnum = 0;
+        self.caststate = g.world.mobjinfo[CASTORDER[0] as usize].seestate;
+        self.casttics = g.world.states[self.caststate as usize].tics;
+        self.castdeath = false;
+        self.stage = FinaleStage::Cast;
+        self.castframes = 0;
+        self.castonmelee = 0;
+        self.castattacking = false;
+        g.change_music(sounds::MUS_EVIL, true)
+    }
+
+    /// `F_CastTicker`.
+    fn cast_ticker(&mut self, g: &mut Game) {
+        use info::*;
+        self.casttics -= 1;
+        if self.casttics > 0 {
+            return; // not time to change state yet
+        }
+        let cur = g.world.states[self.caststate as usize].clone();
+        let mut stopattack = false;
+        if cur.tics == -1 || cur.nextstate == S_NULL {
+            // switch from deathstate to next monster
+            self.castnum += 1;
+            self.castdeath = false;
+            if self.castnum == CASTORDER.len() {
+                self.castnum = 0;
+            }
+            let mi = g.world.mobjinfo[CASTORDER[self.castnum] as usize].clone();
+            if mi.seesound != 0 {
+                g.world.start_sound(SoundOrigin::None, mi.seesound);
+            }
+            self.caststate = mi.seestate;
+            self.castframes = 0;
+        } else if self.caststate == S_PLAY_ATK1 {
+            stopattack = true; // Oh, gross hack!
+        } else {
+            // just advance to next state in animation
+            let st = cur.nextstate;
+            self.caststate = st;
+            self.castframes += 1;
+            // sound hacks....
+            let sfx = match st {
+                S_PLAY_ATK1 => sounds::SFX_DSHTGN,
+                S_POSS_ATK2 => sounds::SFX_PISTOL,
+                S_SPOS_ATK2 => sounds::SFX_SHOTGN,
+                S_VILE_ATK2 => sounds::SFX_VILATK,
+                S_SKEL_FIST2 => sounds::SFX_SKESWG,
+                S_SKEL_FIST4 => sounds::SFX_SKEPCH,
+                S_SKEL_MISS2 => sounds::SFX_SKEATK,
+                S_FATT_ATK8 | S_FATT_ATK5 | S_FATT_ATK2 => sounds::SFX_FIRSHT,
+                S_CPOS_ATK2 | S_CPOS_ATK3 | S_CPOS_ATK4 => sounds::SFX_SHOTGN,
+                S_TROO_ATK3 => sounds::SFX_CLAW,
+                S_SARG_ATK2 => sounds::SFX_SGTATK,
+                S_BOSS_ATK2 | S_BOS2_ATK2 | S_HEAD_ATK2 => sounds::SFX_FIRSHT,
+                S_SKULL_ATK2 => sounds::SFX_SKLATK,
+                S_SPID_ATK2 | S_SPID_ATK3 => sounds::SFX_SHOTGN,
+                S_BSPI_ATK2 => sounds::SFX_PLASMA,
+                S_CYBER_ATK2 | S_CYBER_ATK4 | S_CYBER_ATK6 => sounds::SFX_RLAUNC,
+                S_PAIN_ATK3 => sounds::SFX_SKLATK,
+                _ => 0,
+            };
+            if sfx != 0 {
+                g.world.start_sound(SoundOrigin::None, sfx);
+            }
+        }
+        let mi = g.world.mobjinfo[CASTORDER[self.castnum] as usize].clone();
+        if !stopattack && self.castframes == 12 {
+            // go into attack frame
+            self.castattacking = true;
+            self.caststate = if self.castonmelee != 0 { mi.meleestate } else { mi.missilestate };
+            self.castonmelee ^= 1;
+            if self.caststate == S_NULL {
+                self.caststate = if self.castonmelee != 0 { mi.meleestate } else { mi.missilestate };
+            }
+        }
+        if stopattack || (self.castattacking && (self.castframes == 24 || self.caststate == mi.seestate)) {
+            self.castattacking = false;
+            self.castframes = 0;
+            self.caststate = mi.seestate;
+        }
+        self.casttics = g.world.states[self.caststate as usize].tics;
+        if self.casttics == -1 {
+            self.casttics = 15;
+        }
+    }
+
+    /// `F_Drawer`.
+    pub fn drawer(&mut self, screen: &mut [u8], g: &mut Game, font: &[Patch]) -> Result<(), WadError> {
+        match self.stage {
+            FinaleStage::Cast => self.cast_drawer(screen, g, font),
+            FinaleStage::Text => self.text_write(screen, g, font),
+            FinaleStage::ArtScreen => self.art_screen_drawer(screen, g),
+        }
+    }
+
+    /// `F_TextWrite`.
+    fn text_write(&self, screen: &mut [u8], g: &mut Game, font: &[Patch]) -> Result<(), WadError> {
+        // erase the entire screen to a tiled background
+        let lump = g.wad.get_num_for_name(self.flat.as_bytes())?;
+        let src = g.wad.cache_lump_num(lump)?;
+        for y in 0..200usize {
+            for x in 0..320usize {
+                screen[y * 320 + x] = src.get(((y & 63) << 6) + (x & 63)).copied().unwrap_or(0);
+            }
+        }
+        // draw some of the text onto the screen
+        let (mut cx, mut cy) = (10, 10);
+        let mut count = (self.count - 10) / TEXTSPEED as i32;
+        if count < 0 {
+            count = 0;
+        }
+        let mut ch = self.text.bytes();
+        while count != 0 {
+            count -= 1;
+            let Some(c) = ch.next() else { break };
+            if c == b'\n' {
+                cx = 10;
+                cy += 11;
+                continue;
+            }
+            let c = i32::from(c.to_ascii_uppercase()) - HU_FONTSTART;
+            if !(0..=HU_FONTSIZE).contains(&c) {
+                cx += 4;
+                continue;
+            }
+            let f = hu_font(font, c)?;
+            let w = f.width();
+            if cx + w > 320 {
+                break;
+            }
+            f.draw(screen, cx, cy)?;
+            cx += w;
+        }
+        Ok(())
+    }
+
+    /// `F_CastPrint`.
+    fn cast_print(screen: &mut [u8], text: &str, font: &[Patch]) -> Result<(), WadError> {
+        // find width
+        let mut width = 0;
+        for c in text.bytes() {
+            let c = i32::from(c.to_ascii_uppercase()) - HU_FONTSTART;
+            if !(0..=HU_FONTSIZE).contains(&c) {
+                width += 4;
+                continue;
+            }
+            width += hu_font(font, c)?.width();
+        }
+        // draw it
+        let mut cx = 160 - width / 2;
+        for c in text.bytes() {
+            let c = i32::from(c.to_ascii_uppercase()) - HU_FONTSTART;
+            if !(0..=HU_FONTSIZE).contains(&c) {
+                cx += 4;
+                continue;
+            }
+            let f = hu_font(font, c)?;
+            f.draw(screen, cx, 180)?;
+            cx += f.width();
+        }
+        Ok(())
+    }
+
+    /// `F_CastDrawer`.
+    fn cast_drawer(&self, screen: &mut [u8], g: &mut Game, font: &[Patch]) -> Result<(), WadError> {
+        // erase the entire screen to a background
+        Patch::load(&mut g.wad, b"BOSSBACK")?.draw(screen, 0, 0)?;
+        Self::cast_print(screen, ft::CAST_NAMES[self.castnum], font)?;
+        // draw the current frame in the middle of the screen
+        let st = g.world.states[self.caststate as usize].clone();
+        let sprframe = g
+            .rd
+            .sprites
+            .get(st.sprite as usize)
+            .and_then(|d| d.frames.get((st.frame & 0x7fff) as usize))
+            .copied()
+            .ok_or_else(|| WadError(format!("F_CastDrawer: no frame {} {}", st.sprite, st.frame)))?;
+        let lump = i32::from(sprframe.lump[0]) + g.rd.firstspritelump;
+        let patch = g.wad.cache_lump_num(lump)?.to_vec();
+        crate::video::draw_patch(screen, 160, 170, &patch, sprframe.flip[0] != 0)
+    }
+
+    /// `F_ArtScreenDrawer`.
+    fn art_screen_drawer(&mut self, screen: &mut [u8], g: &mut Game) -> Result<(), WadError> {
+        let name: &[u8] = match g.world.gameepisode {
+            3 => return self.bunny_scroll(screen, g),
+            1 if g.world.gamemode == GameMode::Retail => b"CREDIT",
+            1 => b"HELP2",
+            2 => b"VICTORY2",
+            4 => b"ENDPIC",
+            _ => return Ok(()),
+        };
+        Patch::load(&mut g.wad, name)?.draw(screen, 0, 0)
+    }
+
+    /// `F_BunnyScroll`.
+    fn bunny_scroll(&mut self, screen: &mut [u8], g: &mut Game) -> Result<(), WadError> {
+        let p1 = Patch::load(&mut g.wad, b"PFUB2")?;
+        let p2 = Patch::load(&mut g.wad, b"PFUB1")?;
+        let scrolled = (320 - (self.count - 230) / 2).clamp(0, 320);
+        for x in 0..320 {
+            if x + scrolled < 320 {
+                draw_patch_col(screen, x, &p1, x + scrolled);
+            } else {
+                draw_patch_col(screen, x, &p2, x + scrolled - 320);
+            }
+        }
+        if self.count < 1130 {
+            return Ok(());
+        }
+        let (x, y) = ((320 - 13 * 8) / 2, (200 - 8 * 8) / 2);
+        if self.count < 1180 {
+            Patch::load(&mut g.wad, b"END0")?.draw(screen, x, y)?;
+            self.laststage = 0;
+            return Ok(());
+        }
+        let stage = ((self.count - 1180) / 5).min(6);
+        if stage > self.laststage {
+            g.world.start_sound(SoundOrigin::None, sounds::SFX_PISTOL);
+            self.laststage = stage;
+        }
+        Patch::load(&mut g.wad, format!("END{stage}").as_bytes())?.draw(screen, x, y)
+    }
+}
+
+/// `F_DrawPatchCol`.
+fn draw_patch_col(screen: &mut [u8], x: i32, p: &Patch, col: i32) {
+    let d = &p.data;
+    let byte = |at: usize| d.get(at).copied().unwrap_or(0xff);
+    let at = 8 + 4 * col as usize;
+    let Some(ofs) = d.get(at..at + 4) else { return };
+    let mut column = u32::from_le_bytes([ofs[0], ofs[1], ofs[2], ofs[3]]) as usize;
+    loop {
+        let topdelta = byte(column);
+        if topdelta == 0xff {
+            break;
+        }
+        let length = byte(column + 1) as usize;
+        let mut dest = x as usize + topdelta as usize * 320;
+        for k in 0..length {
+            if let Some(s) = screen.get_mut(dest) {
+                *s = byte(column + 3 + k);
+            }
+            dest += 320;
+        }
+        column += length + 4;
+    }
+}
+
+/// `hu_font[c]`; `c == HU_FONTSIZE` reads past the array in C.
+fn hu_font(font: &[Patch], c: i32) -> Result<&Patch, WadError> {
+    font.get(c as usize).ok_or_else(|| WadError(format!("hu_font[{c}] is past the font")))
 }

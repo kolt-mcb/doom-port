@@ -65,6 +65,9 @@ pub struct Input {
     turnheld: i32,
     /// `sendpause`.
     pub sendpause: bool,
+    /// `sendsave` and `savegameslot`.
+    pub sendsave: bool,
+    pub savegameslot: i32,
 }
 
 impl Default for Input {
@@ -77,6 +80,8 @@ impl Default for Input {
             gamekeydown: [false; 256],
             turnheld: 0,
             sendpause: false,
+            sendsave: false,
+            savegameslot: 0,
         }
     }
 }
@@ -216,6 +221,10 @@ impl Input {
         if self.sendpause {
             self.sendpause = false;
             cmd.buttons = BT_SPECIAL | BTS_PAUSE;
+        }
+        if self.sendsave {
+            self.sendsave = false;
+            cmd.buttons = BT_SPECIAL | BTS_SAVEGAME | ((self.savegameslot as u8) << BTS_SAVESHIFT);
         }
         cmd
     }

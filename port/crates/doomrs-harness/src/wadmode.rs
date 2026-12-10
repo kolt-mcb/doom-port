@@ -12,6 +12,8 @@ use crate::script::{strtol0, Scan, Script};
 pub enum Stop {
     Die(&'static str),
     Error(WadError),
+    /// The game called `I_Quit`.
+    Quit,
 }
 
 impl From<WadError> for Stop {

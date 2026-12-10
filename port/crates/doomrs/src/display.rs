@@ -82,6 +82,13 @@ impl Video {
         self.setdetail = self.detail;
     }
 
+    /// `R_SetViewSize (screenblocks, detailLevel)`.
+    pub fn set_view_size(&mut self) {
+        self.setsizeneeded = true;
+        self.setblocks = self.screenblocks;
+        self.setdetail = self.detail;
+    }
+
     /// `R_ExecuteSetViewSize`.
     pub(crate) fn execute_set_view_size(&mut self) {
         self.setsizeneeded = false;

@@ -99,7 +99,7 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
     }
     let started = if g.opts.autostart {
         let (skill, episode, map) = (g.opts.startskill, g.opts.startepisode, g.opts.startmap);
-        g.init_new(skill, episode, map)
+        ml.init_new(&mut g, skill, episode, map)
     } else {
         ml.start_title(&mut g);
         Ok(())
@@ -110,6 +110,9 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
     let mut hooks = GameHooks { out, full, curtick: 0, keys: &sc.keys, keypos: 0, keyavail: 0 };
     let fail = |g: &mut Game, hooks: &mut GameHooks, ml: &MainLoop, e: Option<WadError>, k: i32| {
         hooks.flush_sound(g);
+        if e.is_none() && g.world.quit {
+            return (Stop::Quit, ml.framecount, k);
+        }
         let e = e.unwrap_or_else(|| {
             WadError(format!("not ported yet: {}", g.world.unimplemented.clone().unwrap_or_default()))
         });

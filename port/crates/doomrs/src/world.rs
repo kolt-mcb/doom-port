@@ -147,6 +147,8 @@ pub enum GameVersion {
 pub const GA_NOTHING: i32 = 0;
 pub const GA_LOADLEVEL: i32 = 1;
 pub const GA_NEWGAME: i32 = 2;
+pub const GA_LOADGAME: i32 = 3;
+pub const GA_SAVEGAME: i32 = 4;
 pub const GA_PLAYDEMO: i32 = 5;
 pub const GA_COMPLETED: i32 = 6;
 pub const GA_VICTORY: i32 = 7;
@@ -431,6 +433,8 @@ pub struct World {
     pub respawnmonsters: bool,
     /// `fastparm` (-fast).
     pub fastparm: bool,
+    /// `I_Quit` was called.
+    pub quit: bool,
     pub leveltime: i32,
     pub totalkills: i32,
     pub totalitems: i32,
@@ -501,6 +505,7 @@ impl World {
             nomonsters: false,
             respawnmonsters: false,
             fastparm: false,
+            quit: false,
             leveltime: 0,
             totalkills: 0,
             totalitems: 0,
@@ -531,6 +536,13 @@ impl World {
             automapactive: false,
             am_stop: false,
         }
+    }
+
+    /// `I_Quit`: the run ends (the main loop stops as it does for a
+    /// part that is not ported).
+    pub fn quit(&mut self) {
+        self.quit = true;
+        self.missing("I_Quit");
     }
 
     pub(crate) fn missing(&mut self, what: &str) {

@@ -53,12 +53,6 @@ fn main() -> ExitCode {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
-    // The menus (Escape and the F keys) and level exits come later.
-    let menu_key = |k: i32| k == 27 || (0x80 + 0x3b..=0x80 + 0x57).contains(&k);
-    if mode == "game" && (sc.keys.iter().any(|k| menu_key(k.key)) || !sc.calls.is_empty()) {
-        eprintln!("doomrs-harness: game mode with the menus or level exits is not implemented yet");
-        return ExitCode::from(3);
-    }
     let outpath = path(&args[3]);
     let mut out = format!("doomrs-trace 1 {mode}\n").into_bytes();
     if std::fs::write(&outpath, &out).is_err() {
@@ -108,6 +102,7 @@ fn main() -> ExitCode {
             eprintln!("doomrs-harness: {msg}");
             ("error", 2)
         }
+        Err(wadmode::Stop::Quit) => ("quit", 0),
         Err(wadmode::Stop::Error(e)) => {
             eprintln!("{e}");
             ("error", 1)
