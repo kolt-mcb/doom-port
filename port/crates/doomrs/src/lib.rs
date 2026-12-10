@@ -38,5 +38,6 @@ mod tables_data;
 pub mod trace;
 pub mod user;
 pub mod video;
+pub mod view;
 pub mod wad;
 pub mod world;
