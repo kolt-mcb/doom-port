@@ -1,7 +1,7 @@
 //! Trigonometry tables and angles: tables.c / tables.h.
 
 pub use crate::tables_data::{FINESINE, FINETANGENT, GAMMATABLE, TANTOANGLE};
-pub use crate::tables_past_end::FINETANGENT_PAST_END;
+pub use crate::tables_past_end::{FINETANGENT_PAST_END, FROM_REFERENCE};
 
 /// Binary angle: the full circle is 2^32.
 pub type Angle = u32;
@@ -77,42 +77,68 @@ mod tests {
     #[test]
     fn finetangent_past_end() {
         assert_eq!(finetangent(4095), 170910304);
-        // "ad V" of "Bad V_DrawPatchFlipped", 16 bytes past the array.
-        assert_eq!(finetangent(4100), i32::from_le_bytes(*b"ad V"));
+        assert_eq!(finetangent(4096), FINETANGENT_PAST_END[0]);
         assert_eq!(finetangent(8191), FINETANGENT_PAST_END[4095]);
+        if FROM_REFERENCE {
+            // "Bad V" of "Bad V_DrawPatchFlipped", right after the array.
+            assert_eq!(finetangent(4096), i32::from_le_bytes(*b"Bad "));
+        }
     }
 
     /// The table must be the bytes after `finetangent` in the reference
-    /// build; checked when `ref/build/doomref` exists (`sh ref/build.sh`).
+    /// build; checked when `ref/build/doomref` exists (`sh ref/build.sh`)
+    /// and the table is this architecture's.
     #[test]
     fn finetangent_past_end_matches_reference() {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ref/build/doomref");
         let Ok(d) = std::fs::read(&p) else { return };
+        if !FROM_REFERENCE {
+            eprintln!("no finetangent past-end table for this architecture; not compared");
+            return;
+        }
         let u16_at = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]) as usize;
         let u32_at = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) as usize;
         let u64_at = |o: usize| u64::from_le_bytes(d[o..o + 8].try_into().unwrap()) as usize;
-        assert_eq!(&d[..6], b"\x7fELF\x02\x01", "64-bit little-endian ELF");
-        let (shoff, shentsize, shnum) = (u64_at(0x28), u16_at(0x3a), u16_at(0x3c));
+        assert_eq!(&d[..4], b"\x7fELF");
+        assert_eq!(d[5], 1, "little-endian ELF");
+        // ELF64 or ELF32: header, section, symbol and program header fields.
+        let c64 = d[4] == 2;
+        let word = |o: usize| if c64 { u64_at(o) } else { u32_at(o) };
+        let (shoff, shentsize, shnum) = if c64 {
+            (u64_at(0x28), u16_at(0x3a), u16_at(0x3c))
+        } else {
+            (u32_at(0x20), u16_at(0x2e), u16_at(0x30))
+        };
+        let (phoff, phentsize, phnum) = if c64 {
+            (u64_at(0x20), u16_at(0x36), u16_at(0x38))
+        } else {
+            (u32_at(0x1c), u16_at(0x2a), u16_at(0x2c))
+        };
+        // sh_link, sh_offset, sh_size.
+        let (sh_link, sh_off, sh_size) = if c64 { (40, 24, 32) } else { (24, 16, 20) };
         let sec = |i: usize| shoff + i * shentsize;
         let symtab = (0..shnum).map(sec).find(|&s| u32_at(s + 4) == 2).expect("symtab");
-        let strtab = sec(u32_at(symtab + 40));
-        let (stroff, symoff, symsize) = (u64_at(strtab + 24), u64_at(symtab + 24), u64_at(symtab + 32));
+        let strtab = sec(u32_at(symtab + sh_link));
+        let (stroff, symoff, symsize) = (word(strtab + sh_off), word(symtab + sh_off), word(symtab + sh_size));
+        // Symbol entry size and st_value offset.
+        let (sym_size, st_value) = if c64 { (24, 8) } else { (16, 4) };
         let addr = (symoff..symoff + symsize)
-            .step_by(24)
+            .step_by(sym_size)
             .find(|&o| {
                 let n = stroff + u32_at(o);
                 d[n..].split(|&b| b == 0).next() == Some(b"finetangent")
             })
-            .map(|o| u64_at(o + 8))
+            .map(|o| word(o + st_value))
             .expect("finetangent symbol");
-        let (phoff, phentsize, phnum) = (u64_at(0x20), u16_at(0x36), u16_at(0x38));
+        // p_offset, p_vaddr, p_filesz.
+        let (p_off, p_vaddr, p_filesz) = if c64 { (8, 16, 32) } else { (4, 8, 16) };
         let off = (0..phnum)
             .map(|i| phoff + i * phentsize)
             .find(|&h| {
-                let (vaddr, filesz) = (u64_at(h + 16), u64_at(h + 32));
+                let (vaddr, filesz) = (word(h + p_vaddr), word(h + p_filesz));
                 u32_at(h) == 1 && vaddr <= addr && addr + 2 * 4 * 4096 <= vaddr + filesz
             })
-            .map(|h| addr - u64_at(h + 16) + u64_at(h + 8))
+            .map(|h| addr - word(h + p_vaddr) + word(h + p_off))
             .expect("finetangent and the 16 KiB after it in one loaded segment");
         let word = |i: usize| i32::from_le_bytes(d[off + 4 * i..off + 4 * i + 4].try_into().unwrap());
         for i in 0..FINEANGLES {
