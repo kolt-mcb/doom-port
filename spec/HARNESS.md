@@ -157,7 +157,10 @@ makes those reads deterministic, and the port must give the same results:
   of a lump, a cached patch or a composite texture (e.g. drawing a column
   taller than its patch) reads zeros;
 * signed integer overflow wraps (`-fwrapv`). In Rust use `wrapping_*`
-  where the C wraps: release builds keep overflow checks on.
+  where the C wraps: release builds keep overflow checks on;
+* the `finetangent` index is masked to its table size (`angle &
+  (FINEANGLES / 2 - 1)`), so a wall seen edge-on reads the wrapped entry
+  instead of rodata that happens to follow the table. Mask it the same way.
 
 If you find a trace that depends on anything else that is not in the
 script (addresses, uninitialised memory this list misses), that is a bug in

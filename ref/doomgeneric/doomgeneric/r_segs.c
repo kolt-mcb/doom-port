@@ -254,6 +254,11 @@ void R_RenderSegLoop (void)
 	{
 	    // calculate texture offset
 	    angle = (rw_centerangle + xtoviewangle[rw_x])>>ANGLETOFINESHIFT;
+#ifdef DG_HARNESS
+	    // finetangent holds FINEANGLES/2 entries; wrap so that a wall seen
+	    // edge-on does not read the rodata after the table (#16)
+	    angle &= (FINEANGLES / 2 - 1);
+#endif
 	    texturecolumn = rw_offset-FixedMul(finetangent[angle],rw_distance);
 	    texturecolumn >>= FRACBITS;
 	    // calculate lighting
