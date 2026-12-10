@@ -15,7 +15,7 @@ use crate::angle::{point_to_angle, point_to_dist};
 use crate::fixed::{fixed_div, fixed_mul, Fixed, FRACBITS, FRACUNIT};
 use crate::level::{point_on_side, BackSector, Seg, BOXBOTTOM, BOXLEFT, BOXRIGHT, BOXTOP, NF_SUBSECTOR};
 use crate::rdata::{Column, RenderData};
-use crate::tables::{Angle, ANG180, ANG90, ANGLETOFINESHIFT, FINEANGLES, FINESINE, FINETANGENT};
+use crate::tables::{finetangent, Angle, ANG180, ANG90, ANGLETOFINESHIFT, FINEANGLES, FINESINE, FINETANGENT};
 use crate::wad::{Wad, WadError};
 use crate::world::{World, PW_INVISIBILITY};
 
@@ -1559,8 +1559,8 @@ impl Frame<'_> {
             if s.segtextured {
                 let angle = (s.rw_centerangle.wrapping_add(self.v.xtoviewangle[x]) >> ANGLETOFINESHIFT) as usize;
                 // finetangent has FINEANGLES / 2 entries; the C reads past
-                // its end here (angle up to 8191). Wrap like `finetangent i`.
-                texturecolumn = s.rw_offset.wrapping_sub(fixed_mul(FINETANGENT[angle & 4095], s.rw_distance));
+                // its end here (angle up to 8191), see `tables::finetangent`.
+                texturecolumn = s.rw_offset.wrapping_sub(fixed_mul(finetangent(angle), s.rw_distance));
                 texturecolumn >>= FRACBITS;
                 let index = ((s.rw_scale >> LIGHTSCALESHIFT) as u32 as usize).min(MAXLIGHTSCALE - 1);
                 colormap = self.walllights[index];

@@ -24,9 +24,9 @@ fn parse_view(line: &[u8]) -> Option<[i64; 6]> {
     Some(v)
 }
 
-/// Writes the mode's lines to `out`; returns the number of frames the
-/// start presented.
-pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result<i32, Stop> {
+/// Writes the mode's lines to `out`. `frames` counts the frames the start
+/// presented (the wipe), also when a view then fails with I_Error.
+pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>, frames: &mut i32) -> Result<(), Stop> {
     let mut wad = Wad::new();
     if !wad.add_file(&sc.wadpath)? {
         return Err(Stop::Error(WadError("Game mode indeterminate.".into())));
@@ -50,7 +50,7 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
     r.set_view_size(10, 0);
     let cp = g.world.consoleplayer;
     r.render_player_view(&mut g.world, &mut g.rd, &mut g.wad, g.skytexture, g.skyflatnum, cp).map_err(Stop::Error)?;
-    let frames = wipe_melt_frames(&mut g.world.rnd, 320, 200);
+    *frames = wipe_melt_frames(&mut g.world.rnd, 320, 200);
     for l in g.world.snd.out.drain(..) {
         out.extend_from_slice(l.as_bytes());
         out.push(b'\n');
@@ -105,5 +105,5 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
         let _ = writeln!(out, "V {n} {x} {y} {h:016x}");
         n += 1;
     }
-    Ok(frames)
+    Ok(())
 }

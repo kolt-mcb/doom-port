@@ -76,7 +76,7 @@ fn main() -> ExitCode {
     } else if mode == "patch" {
         patchmode::run(&sc, &mut out, &mut fullbuf)
     } else if mode == "view" {
-        viewmode::run(&sc, &mut out, &mut fullbuf).map(|f| frames = f)
+        viewmode::run(&sc, &mut out, &mut fullbuf, &mut frames)
     } else if mode == "level" {
         levelmode::run(&sc, &mut out, &mut fullbuf).map(|f| frames = f)
     } else if mode == "sim" || mode == "game" {
