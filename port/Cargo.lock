@@ -7,6 +7,13 @@ name = "doomrs"
 version = "0.1.0"
 
 [[package]]
+name = "doomrs-frontend"
+version = "0.1.0"
+dependencies = [
+ "doomrs",
+]
+
+[[package]]
 name = "doomrs-harness"
 version = "0.1.0"
 dependencies = [
