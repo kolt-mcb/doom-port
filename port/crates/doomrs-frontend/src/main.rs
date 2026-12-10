@@ -273,7 +273,7 @@ fn main() -> ExitCode {
 
     let started = if g.opts.autostart {
         let (skill, episode, map) = (g.opts.startskill, g.opts.startepisode, g.opts.startmap);
-        g.init_new(skill, episode, map)
+        ml.init_new(&mut g, skill, episode, map)
     } else {
         ml.start_title(&mut g);
         Ok(())
